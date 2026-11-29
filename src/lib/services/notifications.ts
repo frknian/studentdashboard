@@ -128,6 +128,7 @@ export function playNotificationSound() {
 export function triggerBrowserNotification(title: string, body: string, link?: string) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
+  const destination = link && /^\/panel(?:\/[a-z]+)?$/.test(link) ? link : undefined;
 
   try {
     playNotificationSound();
@@ -138,11 +139,11 @@ export function triggerBrowserNotification(title: string, body: string, link?: s
       tag: title,
     });
 
-    if (link) {
+    if (destination) {
       notif.onclick = (e) => {
         e.preventDefault();
         window.focus();
-        window.location.href = link;
+        window.location.href = destination;
       };
     }
   } catch {
@@ -154,7 +155,7 @@ export function triggerBrowserNotification(title: string, body: string, link?: s
             body,
             icon: "/icon.png",
             badge: "/icon.png",
-            data: { url: link || "/panel" },
+            data: { url: destination || "/panel" },
           });
         })
         .catch(() => {});

@@ -13,12 +13,16 @@ import { db } from "@/lib/firebase";
 import type { QuestionItem } from "@/lib/types";
 
 export function subscribeQuestions(
-  filter: { studentId: string } | { teacherId: string },
+  filter: { studentId: string; teacherId?: string } | { teacherId: string },
   cb: (items: QuestionItem[]) => void
 ): () => void {
   const q =
     "studentId" in filter
-      ? query(collection(db(), "questions"), where("studentId", "==", filter.studentId))
+      ? query(
+          collection(db(), "questions"),
+          where("studentId", "==", filter.studentId),
+          ...(filter.teacherId ? [where("teacherId", "==", filter.teacherId)] : []),
+        )
       : query(collection(db(), "questions"), where("teacherId", "==", filter.teacherId));
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as QuestionItem);

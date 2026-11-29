@@ -1,14 +1,4 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { adminDb } from "@/lib/server/firebase";
 import type {
   ExamResult,
   Lesson,
@@ -23,67 +13,59 @@ import type {
 } from "@/lib/types";
 import { QUESTION_TOPICS } from "@/lib/examConfig";
 import { getSubjects, getTopics } from "@/lib/curriculum";
-import { addDays, dateKey, isSameMonth, mondayOf, weekKey } from "@/lib/utils";
+import { addDays, dateKey, mondayOf, weekKey } from "@/lib/utils";
 
-/**
- * Veli görünümünü (salt okunur özet) yeniden hesaplar ve parentViews/{token}
- * dokümanına yazar. Öğretmen tarafındaki her önemli değişiklikten sonra çağrılır.
- */
-export async function refreshParentView(studentId: string): Promise<void> {
-  let userSnap;
-  try {
-    userSnap = await getDoc(doc(db(), "users", studentId));
-  } catch {
-    throw new Error("ADIM-1: Öğrenci profili okunamadı (users kuralı eksik)");
-  }
-  if (!userSnap.exists()) return;
-  const student = userSnap.data() as UserProfile;
-  if (!student.parentToken) return;
+export async function getParentStudent(token: string): Promise<UserProfile | null> {
+  if (!/^[A-Za-z0-9-]{16,128}$/.test(token)) return null;
 
-  // Bir koleksiyon izin hatası verse bile özet oluşturulabilsin diye
-  // her sorgu ayrı ayrı hataya toleranslı çalışır.
-  const safeGet = async (col: string, filters: [string, string][]) => {
-    try {
-      let q = query(collection(db(), col));
-      for (const [field, value] of filters) {
-        q = query(q, where(field, "==", value));
-      }
-      return await getDocs(q);
-    } catch {
-      return null;
-    }
-  };
+  const db = adminDb();
+  const matches = await db.collection("users").where("parentToken", "==", token).limit(2).get();
+  if (matches.size !== 1) return null;
 
-  const [lessonsSnap, tasksSnap, examsSnap, plansSnap, logsSnap, notesSnap, materialsSnap, questionsSnap] =
-    await Promise.all([
-      safeGet("lessons", [["studentId", studentId]]),
-      safeGet("tasks", [
-        ["studentId", studentId],
-        ["week", weekKey()],
-      ]),
-      safeGet("exam_results", [["studentId", studentId]]),
-      safeGet("plans", [["studentId", studentId]]),
-      safeGet("question_logs", [["studentId", studentId]]),
-      safeGet("notes", [["studentId", studentId]]),
-      safeGet("materials", [["studentId", studentId]]),
-      safeGet("questions", [["studentId", studentId]]),
-    ]);
+  const [match] = matches.docs;
+  const student = { ...match.data(), uid: match.id } as UserProfile;
+  if (student.role !== "STUDENT" || !student.teacherId) return null;
 
-  const mapDocs = <T,>(snap: typeof lessonsSnap): T[] =>
-    snap ? snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T) : [];
+  const teacher = await db.collection("users").doc(student.teacherId).get();
+  return teacher.get("role") === "TEACHER" ? student : null;
+}
 
-  const lessons = mapDocs<Lesson>(lessonsSnap);
-  const tasks = mapDocs<StudyTask>(tasksSnap);
-  const exams = mapDocs<ExamResult>(examsSnap);
-  const plans = mapDocs<PlanItem>(plansSnap);
-  const logs = mapDocs<QuestionLog>(logsSnap);
-  const notes = mapDocs<NoteItem>(notesSnap);
-  const materials = mapDocs<LessonMaterial>(materialsSnap);
-  const bankQuestions = mapDocs<QuestionItem>(questionsSnap);
+export async function buildParentView(student: UserProfile): Promise<ParentView> {
+  const studentId = student.uid;
+  const teacherId = student.teacherId!;
+  const db = adminDb();
+  const currentTime = new Date();
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Istanbul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(currentTime);
+  const now = new Date(`${today}T12:00:00`);
+  const records = (name: string) => db.collection(name)
+    .where("studentId", "==", studentId)
+    .where("teacherId", "==", teacherId);
+  const mapDocs = <T,>(snapshot: FirebaseFirestore.QuerySnapshot): T[] =>
+    snapshot.docs.map((item) => ({ ...item.data(), id: item.id }) as T);
 
-  const now = new Date();
+  const [lessons, tasks, exams, plans, logs, notes, materials, bankQuestions] = await Promise.all([
+    records("lessons").get().then(mapDocs<Lesson>),
+    records("tasks").where("week", "==", weekKey(now)).get().then(mapDocs<StudyTask>),
+    records("exam_results").get().then(mapDocs<ExamResult>),
+    records("plans").get().then(mapDocs<PlanItem>),
+    records("question_logs").get().then(mapDocs<QuestionLog>),
+    records("notes").where("audience", "in", ["PARENT", "BOTH"]).get().then(mapDocs<NoteItem>),
+    records("materials").get().then(mapDocs<LessonMaterial>),
+    records("questions").select("topic", "status").get().then(mapDocs<QuestionItem>),
+  ]);
+
+  const monthFormatter = new Intl.DateTimeFormat("tr-TR", {
+    timeZone: "Europe/Istanbul",
+    month: "numeric",
+    year: "numeric",
+  });
   const monthLessons = lessons.filter(
-    (l) => isSameMonth(l.startTime.toDate(), now) && l.status === "COMPLETED"
+    (l) => monthFormatter.format(l.startTime.toDate()) === monthFormatter.format(currentTime) && l.status === "COMPLETED"
   );
   const monthHours =
     Math.round(
@@ -105,12 +87,17 @@ export async function refreshParentView(studentId: string): Promise<void> {
     .reduce((s, l) => s + l.price, 0);
 
   lessons.sort((a, b) => b.startTime.toMillis() - a.startTime.toMillis());
+  const nextLesson = lessons.findLast((lesson) =>
+    lesson.status !== "CANCELLED" && lesson.startTime.toMillis() > currentTime.getTime(),
+  );
+  const recentLessons = lessons.slice(0, 40);
+  if (nextLesson && !recentLessons.includes(nextLesson)) recentLessons.push(nextLesson);
   exams.sort((a, b) => a.date.toMillis() - b.date.toMillis());
   plans.sort((a, b) => b.periodKey.localeCompare(a.periodKey));
 
   // Haftalık soru çözümü (Pzt-Paz)
   const DAY_NAMES = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
-  const weekStart = mondayOf();
+  const weekStart = mondayOf(now);
   const weeklyQuestions = DAY_NAMES.map((day, i) => {
     const key = dateKey(addDays(weekStart, i));
     const count = logs.filter((l) => l.date === key).reduce((s, l) => s + l.count, 0);
@@ -192,25 +179,18 @@ export async function refreshParentView(studentId: string): Promise<void> {
   materials.sort(
     (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)
   );
-  let currentBytes = 0;
-  const parentMaterials = materials.slice(0, 15).map((m) => {
-    const safeFiles: typeof m.files = [];
-    for (const f of m.files || []) {
-      if (currentBytes + (f.dataUrl?.length ?? 0) < 400_000) {
-        safeFiles.push(f);
-        currentBytes += f.dataUrl?.length ?? 0;
-      }
-    }
-    return {
-      id: m.id,
-      title: m.title,
-      description: m.description,
-      date: m.createdAt ? m.createdAt.toDate().toISOString() : "",
-      driveLink: m.driveLink || undefined,
-      fileNames: (m.files || []).map((f) => f.name),
-      files: safeFiles.length > 0 ? safeFiles : undefined,
-    };
-  });
+  const parentMaterials = materials.slice(0, 15).map((material) => ({
+    id: material.id,
+    title: material.title,
+    description: material.description,
+    date: material.createdAt?.toDate().toISOString() ?? "",
+    driveLink: material.driveLink || undefined,
+    files: (material.files ?? []).map((file, index) => ({
+      name: file.name,
+      kind: file.kind,
+      href: `/api/veli/${student.parentToken}?materyal=${encodeURIComponent(material.id)}&dosya=${index}`,
+    })),
+  }));
 
   // Ödevler / Görevler (Veli takibi)
   const parentTasks = tasks.map((t) => ({
@@ -226,12 +206,7 @@ export async function refreshParentView(studentId: string): Promise<void> {
     dueDate: t.dueDate ? t.dueDate.toDate().toISOString() : undefined,
   }));
 
-  const currentTeacherId = auth().currentUser?.uid || student.teacherId || "";
-
-  const view: Omit<ParentView, "updatedAt"> = {
-    token: student.parentToken,
-    studentId,
-    teacherId: currentTeacherId,
+  return {
     studentName: student.displayName,
     avatarIcon: student.avatarIcon || "",
     grade: student.grade,
@@ -246,7 +221,7 @@ export async function refreshParentView(studentId: string): Promise<void> {
     monthUnpaidTotal,
     totalPaidAll,
     totalUnpaidAll,
-    lessons: lessons.slice(0, 40).map((l) => ({
+    lessons: recentLessons.map((l) => ({
       startTime: l.startTime.toDate().toISOString(),
       durationMinutes: l.durationMinutes,
       subject: l.subject,
@@ -278,29 +253,4 @@ export async function refreshParentView(studentId: string): Promise<void> {
     tasks: parentTasks,
   };
 
-  try {
-    // undefined değerleri temizle
-    const cleanView = JSON.parse(JSON.stringify(view));
-    await setDoc(doc(db(), "parentViews", student.parentToken), {
-      ...cleanView,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err: unknown) {
-    console.error("parentViews setDoc failed:", err);
-    const detail =
-      err && typeof err === "object" && "message" in err
-        ? String((err as { message: string }).message)
-        : err && typeof err === "object" && "code" in err
-        ? String((err as { code: string }).code)
-        : "Firestore kuralları konsolda güncel değil";
-    throw new Error(
-      `ADIM-2: parentViews yazılamadı (${detail})`
-    );
-  }
-}
-
-export async function fetchParentView(token: string): Promise<ParentView | null> {
-  const snap = await getDoc(doc(db(), "parentViews", token));
-  if (!snap.exists()) return null;
-  return snap.data() as ParentView;
 }

@@ -19,20 +19,14 @@ export default function NotificationCenter() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [toastNotif, setToastNotif] = useState<AppNotification | null>(null);
-  const [showPermissionBanner, setShowPermissionBanner] = useState(false);
+  const [showPermissionBanner, setShowPermissionBanner] = useState(() =>
+    typeof Notification !== "undefined" && Notification.permission === "default" &&
+    !sessionStorage.getItem("notif_banner_dismissed")
+  );
 
   // İlk yüklemede mevcut olanları bilmek için
   const initialLoadRef = useRef(true);
   const prevIdsRef = useRef<Set<string>>(new Set());
-
-  // Tarayıcı bildirim izni kontrolü
-  useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
-    const dismissed = sessionStorage.getItem("notif_banner_dismissed");
-    if (Notification.permission === "default" && !dismissed) {
-      setShowPermissionBanner(true);
-    }
-  }, []);
 
   useEffect(() => {
     if (!profile) return;
@@ -69,7 +63,7 @@ export default function NotificationCenter() {
       await markAsRead(notif.id);
     }
     setIsOpen(false);
-    if (notif.link) {
+    if (notif.link && /^\/panel(?:\/[a-z]+)?$/.test(notif.link)) {
       router.push(notif.link);
     }
   }

@@ -50,7 +50,7 @@ export function subscribeLessonsForTeacherAndStudent(
   });
 }
 
-export async function addLesson(data: {
+export function newLessonFields(data: {
   teacherId: string;
   studentId: string;
   studentName: string;
@@ -59,8 +59,8 @@ export async function addLesson(data: {
   subject: string;
   price: number;
   paymentStatus: PaymentStatus;
-}): Promise<void> {
-  await addDoc(collection(db(), "lessons"), {
+}) {
+  return {
     teacherId: data.teacherId,
     studentId: data.studentId,
     studentName: data.studentName,
@@ -72,7 +72,11 @@ export async function addLesson(data: {
     price: data.price,
     proposedTime: null,
     createdAt: serverTimestamp(),
-  });
+  };
+}
+
+export async function addLesson(data: Parameters<typeof newLessonFields>[0]): Promise<void> {
+  await addDoc(collection(db(), "lessons"), newLessonFields(data));
 }
 
 export async function updateLesson(

@@ -20,7 +20,6 @@ import { Card, PageHeader, SectionTitle, Badge } from "@/components/ui";
 import KvkkModal from "@/components/KvkkModal";
 import UserAvatar, { AVATAR_OPTIONS } from "@/components/UserAvatar";
 import { updateStudentSettings } from "@/lib/services/users";
-import { refreshParentView } from "@/lib/services/parent";
 import {
   requestNotificationPermission,
   triggerBrowserNotification,
@@ -34,6 +33,11 @@ const THEME_OPTIONS: { value: ThemeChoice; label: string; icon: typeof Sun }[] =
   { value: "system", label: "Sistem", icon: MonitorSmartphone },
 ];
 
+interface InstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
 export default function SettingsPage() {
   const { profile, logout, refreshProfile } = useAuth();
   const { theme, setTheme } = useTheme();
@@ -44,19 +48,18 @@ export default function SettingsPage() {
   const [avatarSaved, setAvatarSaved] = useState(false);
 
   // PWA Ekrana Yükleme Durumları
-  const [installPrompt, setInstallPrompt] = useState<any>(null);
-  const [isStandalone, setIsStandalone] = useState(false);
-  const [isIos, setIsIos] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(() => typeof window !== "undefined" && (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+  ));
+  const [isIos] = useState(() => typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent));
   const [showIosGuide, setShowIosGuide] = useState(false);
 
   // Web Bildirim İzni Durumu
-  const [notifPerm, setNotifPerm] = useState<string>("default");
-
-  useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotifPerm(Notification.permission);
-    }
-  }, []);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() =>
+    typeof Notification === "undefined" ? "default" : Notification.permission
+  );
 
   async function handleEnableNotif() {
     const res = await requestNotificationPermission();
@@ -79,18 +82,9 @@ export default function SettingsPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const isRunningStandalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsStandalone(isRunningStandalone);
-
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIos(isIosDevice);
-
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
-      setInstallPrompt(e);
+      setInstallPrompt(e as InstallPromptEvent);
     };
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
@@ -108,7 +102,7 @@ export default function SettingsPage() {
       }
       return;
     }
-    installPrompt.prompt();
+    await installPrompt.prompt();
     const { outcome } = await installPrompt.userChoice;
     if (outcome === "accepted") {
       setIsStandalone(true);
@@ -124,9 +118,6 @@ export default function SettingsPage() {
     try {
       await updateStudentSettings(profile.uid, { avatarIcon: emoji });
       await refreshProfile();
-      if (profile.role === "STUDENT") {
-        refreshParentView(profile.uid).catch(() => {});
-      }
       setAvatarSaved(true);
       setTimeout(() => setAvatarSaved(false), 2000);
     } finally {

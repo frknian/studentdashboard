@@ -19,6 +19,7 @@ import {
 } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
+import { getSubjects } from "@/lib/curriculum";
 import { KVKK_VERSION } from "@/lib/kvkk";
 import type { Role, TargetGroup, UserProfile } from "@/lib/types";
 
@@ -50,6 +51,19 @@ async function fetchProfile(uid: string): Promise<UserProfile | null> {
   return snap.exists() ? (snap.data() as UserProfile) : null;
 }
 
+async function validateTeacherCode(extras: RegisterExtras): Promise<void> {
+  if (extras.role !== "STUDENT") return;
+  const response = await fetch("/api/teacher-code", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: extras.teacherCode?.trim() }),
+  });
+  if (response.status === 400) throw new Error("INVALID_TEACHER_CODE");
+  if (!response.ok) throw new Error("TEACHER_CODE_UNAVAILABLE");
+  const result: { valid: boolean } = await response.json();
+  if (!result.valid) throw new Error("INVALID_TEACHER_CODE");
+}
+
 async function createProfile(user: User, extras: RegisterExtras): Promise<void> {
   if (!extras.kvkkAccepted) {
     throw new Error("KVKK onayı olmadan kayıt oluşturulamaz.");
@@ -66,6 +80,7 @@ async function createProfile(user: User, extras: RegisterExtras): Promise<void> 
   if (extras.role === "STUDENT") {
     profile.targetGroup = extras.targetGroup ?? "LGS";
     profile.grade = extras.grade ?? 8;
+    profile.enrolledSubjects = getSubjects(extras.grade ?? 8, extras.targetGroup ?? "LGS");
     profile.teacherId = (extras.teacherCode ?? "").trim();
     profile.parentToken = crypto.randomUUID();
     profile.weeklyTarget = 0;
@@ -83,12 +98,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth(), async (u) => {
       setUser(u);
-      if (u) {
-        setProfile(await fetchProfile(u.uid));
-      } else {
-        setProfile(null);
+      try {
+        const nextProfile = u ? await fetchProfile(u.uid) : null;
+        if (auth().currentUser?.uid === u?.uid) setProfile(nextProfile);
+      } catch {
+        if (auth().currentUser?.uid === u?.uid) setProfile(null);
+      } finally {
+        if (auth().currentUser?.uid === u?.uid) setLoading(false);
       }
-      setLoading(false);
     });
     return unsub;
   }, []);
@@ -99,9 +116,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(
     async (email: string, password: string, extras: RegisterExtras) => {
-      const cred = await createUserWithEmailAndPassword(auth(), email, password);
-      await createProfile(cred.user, extras);
-      setProfile(await fetchProfile(cred.user.uid));
+      await validateTeacherCode(extras);
+      const credentials = await createUserWithEmailAndPassword(auth(), email, password).catch(async (error: unknown) => {
+        if (!error || typeof error !== "object" || !("code" in error) || error.code !== "auth/email-already-in-use") {
+          throw error;
+        }
+        const existing = await signInWithEmailAndPassword(auth(), email, password);
+        if (await fetchProfile(existing.user.uid)) {
+          await signOut(auth());
+          throw error;
+        }
+        return existing;
+      });
+      try {
+        await createProfile(credentials.user, extras);
+      } catch (error) {
+        await signOut(auth());
+        throw error;
+      }
+      setProfile(await fetchProfile(credentials.user.uid));
     },
     []
   );
@@ -119,7 +152,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cred = await signInWithPopup(auth(), new GoogleAuthProvider());
     const existing = await fetchProfile(cred.user.uid);
     if (!existing) {
-      await createProfile(cred.user, extras);
+      try {
+        await validateTeacherCode(extras);
+        await createProfile(cred.user, extras);
+      } catch (error) {
+        await signOut(auth());
+        throw error;
+      }
     }
     setProfile(await fetchProfile(cred.user.uid));
   }, []);

@@ -1,6 +1,5 @@
 import {
   collection,
-  deleteDoc,
   deleteField,
   doc,
   onSnapshot,
@@ -9,7 +8,7 @@ import {
   where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import type { TargetGroup, UserProfile } from "@/lib/types";
+import type { UserProfile } from "@/lib/types";
 import { dateKey } from "@/lib/utils";
 
 export function subscribeStudents(
@@ -41,9 +40,6 @@ export async function updateStudentSettings(
  * veli linki artık öğrenci verisi göstermez.
  */
 export async function removeStudentFromTeacher(student: UserProfile): Promise<void> {
-  if (student.parentToken) {
-    await deleteDoc(doc(db(), "parentViews", student.parentToken));
-  }
   await updateDoc(doc(db(), "users", student.uid), {
     teacherId: deleteField(),
     parentToken: deleteField(),

@@ -236,13 +236,12 @@ export interface ParentExamItem {
 }
 
 export interface ParentMaterialItem {
-  id?: string;
+  id: string;
   title: string;
   description: string;
   date: string;
   driveLink?: string;
-  fileNames?: string[];
-  files?: MaterialFile[];
+  files: Array<Pick<MaterialFile, "name" | "kind"> & { href: string }>;
 }
 
 export interface ParentTaskItem {
@@ -259,9 +258,6 @@ export interface ParentTaskItem {
 }
 
 export interface ParentView {
-  token: string;
-  studentId: string;
-  teacherId: string;
   studentName: string;
   avatarIcon?: string;
   grade?: number;
@@ -285,5 +281,4 @@ export interface ParentView {
   notes?: { text: string; date: string }[]; // veliye yönelik öğretmen notları
   materials?: ParentMaterialItem[];
   tasks?: ParentTaskItem[];
-  updatedAt?: Timestamp;
 }

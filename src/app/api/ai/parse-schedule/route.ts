@@ -1,35 +1,100 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { adminDb, verifyRequestUser } from "@/lib/server/firebase";
+
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_BODY_BYTES = MAX_FILE_BYTES + 8192;
+
+async function readUpload(request: Request): Promise<FormData | null> {
+  const contentType = request.headers.get("content-type");
+  if (!contentType?.startsWith("multipart/form-data") || !request.body) throw new Error("INVALID_UPLOAD");
+  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) return null;
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > MAX_BODY_BYTES) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  return new Response(Buffer.concat(chunks), { headers: { "Content-Type": contentType } }).formData();
+}
+
+function getMimeType(bytes: Buffer): string | null {
+  if (bytes.subarray(0, 5).toString() === "%PDF-") return "application/pdf";
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
+  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
+  if (bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP") return "image/webp";
+  return null;
+}
+
+async function takeQuota(uid: string, sharedKey: boolean) {
+  const db = adminDb();
+  const now = Date.now();
+  const minute = Math.floor(now / 60_000);
+  const day = Math.floor(now / 86_400_000);
+  const teacherRef = db.collection("scheduleApiQuotas").doc(`teacher-${uid}`);
+  const sharedRef = db.collection("scheduleApiQuotas").doc("shared");
+  return db.runTransaction(async (transaction) => {
+    const teacher = await transaction.get(teacherRef);
+    const shared = sharedKey ? await transaction.get(sharedRef) : null;
+    const teacherMinute = teacher.get("minute") === minute ? Number(teacher.get("minuteCount")) : 0;
+    const teacherDay = teacher.get("day") === day ? Number(teacher.get("dayCount")) : 0;
+    const sharedDay = shared?.get("day") === day ? Number(shared.get("dayCount")) : 0;
+    if (teacherMinute >= 5 || teacherDay >= 40 || sharedDay >= 200) return false;
+
+    transaction.set(teacherRef, { minute, minuteCount: teacherMinute + 1, day, dayCount: teacherDay + 1 });
+    if (shared) transaction.set(sharedRef, { day, dayCount: sharedDay + 1 });
+    return true;
+  });
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const formData = await req.formData();
-    const file = formData.get("file") as File | null;
-    const clientApiKey = (formData.get("apiKey") as string | null)?.trim();
+    const user = await verifyRequestUser(req);
+    if (!user) return NextResponse.json({ error: "Giriş yapmanız gerekiyor." }, { status: 401 });
+    const profile = await adminDb().collection("users").doc(user.uid).get();
+    if (profile.get("role") !== "TEACHER") {
+      return NextResponse.json({ error: "Bu işlem öğretmen hesabı gerektirir." }, { status: 403 });
+    }
 
-    if (!file) {
+    const formData = await readUpload(req).catch(() => undefined);
+    if (formData === undefined) return NextResponse.json({ error: "Dosya yüklemesi geçersiz." }, { status: 400 });
+    const file = formData?.get("file");
+    if (formData === null || (file instanceof File && file.size > MAX_FILE_BYTES)) {
+      return NextResponse.json({ error: "En fazla 4 MB dosya yükleyebilirsiniz." }, { status: 413 });
+    }
+    if (!(file instanceof File) || file.size === 0) {
       return NextResponse.json({ error: "Dosya bulunamadı." }, { status: 400 });
     }
 
-    const apiKey = (
-      clientApiKey ||
-      process.env.GEMINI_API_KEY ||
-      process.env.NEXT_PUBLIC_GEMINI_API_KEY ||
-      ""
-    ).replace(/['"\s]/g, "");
-
+    const submittedKey = formData.get("apiKey");
+    const clientApiKey = typeof submittedKey === "string" ? submittedKey.trim() : "";
+    const apiKey = clientApiKey || process.env.GEMINI_API_KEY?.trim() || "";
     if (!apiKey) {
-      return NextResponse.json(
-        {
-          error:
-            "Gemini API Anahtarı bulunamadı. Lütfen modaldeki kutucuğa Google AI Studio'dan (aistudio.google.com) aldığınız ücretsiz API anahtarınızı girin.",
-        },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Gemini API anahtarı bulunamadı." }, { status: 400 });
     }
 
-    const bytes = await file.arrayBuffer();
-    const base64Data = Buffer.from(bytes).toString("base64");
-    const mimeType = file.type || "image/jpeg";
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const mimeType = getMimeType(bytes);
+    if (!mimeType) {
+      return NextResponse.json({ error: "PDF, JPEG, PNG veya WebP dosyası yükleyin." }, { status: 415 });
+    }
+    if (!(await takeQuota(user.uid, !clientApiKey))) {
+      return NextResponse.json({ error: "Analiz sınırına ulaşıldı. Daha sonra tekrar deneyin." }, {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      });
+    }
+    const base64Data = bytes.toString("base64");
+    const year = new Intl.DateTimeFormat("en", { timeZone: "Europe/Istanbul", year: "numeric" }).format(new Date());
 
     const prompt = `
 Sen Türkiye müfredatına ve sınav hazırlık sistemine (LGS, YKS, TYT, AYT, KPSS, Koçluk) tam hakim uzman bir eğitim asistanısın.
@@ -45,7 +110,7 @@ GÖREVİN:
 Tablodaki her bir günü, her bir tarihi ve her bir bloktaki dersi/etüdü ayrıştırarak aşağıdaki JSON formatında çıkar.
 
 DİKKAT EDİLECEK HUSUSLAR:
-1. "date": Tablodaki veya metindeki kesin tarihi "YYYY-MM-DD" formatında yaz (örn: "2026-09-24", "2026-10-02"). Görselde yıl yazmıyorsa geçerli yılı (2026) kabul et. Tarih sütunu veya metni varsa bunu ASLA atlama.
+1. "date": Tablodaki veya metindeki kesin tarihi "YYYY-MM-DD" formatında yaz (örn: "2026-09-24", "2026-10-02"). Görselde yıl yazmıyorsa geçerli yılı (${year}) kabul et. Tarih sütunu veya metni varsa bunu ASLA atlama.
 2. "day": Pazartesi, Salı, Çarşamba, Perşembe, Cuma, Cumartesi, Pazar (tarihe veya satıra karşılık gelen gün adı).
 3. Bir günde birden fazla blok (örn: "Blok 1: 20 Paragraf", "Blok 2: Fen Bilimleri Okul Konusu Tekrarı + 30 Soru", "Blok 3: Din Kültürü + 20 Soru") varsa, BUNLARIN HER BİRİNİ AYRI BİRER DERS/GÖREV NESNESİ OLARAK EKLE!
 4. "time": Belirtilmişse başlangıç saati (örn: "17:00"). Belirtilmemişse günün blok sırasına göre mantıklı bir saat ver (Blok 1 için "16:00", Blok 2 için "17:30", Blok 3 için "19:00", Blok 4 için "20:30" gibi).
@@ -94,7 +159,8 @@ Yalnızca ve yalnızca GEÇERLİ bir JSON çıktısı üret. Markdown formatınd
 }
 `;
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+    const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const geminiPayload = {
       contents: [
@@ -115,26 +181,17 @@ Yalnızca ve yalnızca GEÇERLİ bir JSON çıktısı üret. Markdown formatınd
       },
     };
 
-    let response = await fetch(url, {
+    const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify(geminiPayload),
+      signal: AbortSignal.timeout(45_000),
     });
 
     if (!response.ok) {
-      const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
-      response = await fetch(fallbackUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(geminiPayload),
-      });
-    }
-
-    if (!response.ok) {
-      const errText = await response.text();
       return NextResponse.json(
-        { error: `Gemini API Hatası (${response.status}): ${errText}` },
-        { status: response.status }
+        { error: response.status === 429 ? "Gemini istek sınırına ulaşıldı." : "Gemini dosyayı işleyemedi. Anahtarı ve dosyayı kontrol edin." },
+        { status: response.status === 429 ? 429 : 502 },
       );
     }
 
@@ -166,8 +223,7 @@ Yalnızca ve yalnızca GEÇERLİ bir JSON çıktısı üret. Markdown formatınd
 
     const items = Array.isArray(parsedJson?.items) ? parsedJson.items : [];
     return NextResponse.json({ items });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Program şu anda analiz edilemedi. Lütfen tekrar deneyin." }, { status: 502 });
   }
 }

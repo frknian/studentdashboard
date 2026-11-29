@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import { sendPasswordResetEmail } from "firebase/auth";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AuthShell from "@/components/AuthShell";
-import { GraduationCap, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { auth } from "@/lib/firebase";
 
 function extractToken(input: string): string {
   const trimmed = input.trim();
@@ -23,6 +25,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resetMessage, setResetMessage] = useState("");
+  const emailInput = useRef<HTMLInputElement>(null);
 
   const [parentInput, setParentInput] = useState(() =>
     typeof window !== "undefined" ? (localStorage.getItem("parentToken") ?? "") : ""
@@ -59,6 +63,25 @@ export default function LoginPage() {
             : "";
         const detail = err instanceof Error ? err.message : "";
         setError(`Google ile giriş başarısız oldu. ${code} ${detail}`.trim());
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasswordReset() {
+    setError("");
+    setResetMessage("");
+    if (!emailInput.current?.reportValidity()) return;
+    setBusy(true);
+    try {
+      await sendPasswordResetEmail(auth(), email.trim());
+      setResetMessage("Bu adresle kayıtlı bir hesap varsa şifre sıfırlama bağlantısı gönderildi.");
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && err.code === "auth/user-not-found") {
+        setResetMessage("Bu adresle kayıtlı bir hesap varsa şifre sıfırlama bağlantısı gönderildi.");
+      } else {
+        setError("Şifre sıfırlama isteği gönderilemedi. Lütfen daha sonra tekrar deneyin.");
       }
     } finally {
       setBusy(false);
@@ -104,6 +127,7 @@ export default function LoginPage() {
             <form onSubmit={handleSubmit} className="space-y-3">
               <input
                 type="email"
+                ref={emailInput}
                 required
                 placeholder="E-posta"
                 value={email}
@@ -119,6 +143,15 @@ export default function LoginPage() {
                 className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-sm outline-none"
               />
               {error && <p className="text-sm text-rose-600">{error}</p>}
+              {resetMessage && <p role="status" className="text-sm text-emerald-700">{resetMessage}</p>}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handlePasswordReset}
+                className="text-sm font-semibold text-indigo-600 disabled:opacity-50"
+              >
+                Şifremi unuttum
+              </button>
               <button
                 type="submit"
                 disabled={busy}

@@ -63,7 +63,7 @@
 - **Ders İçerikleri & Yapılanlar:** Her ders sonrası öğretmenin girdiği konu özetini, Google Drive materyallerini ve ekli dosyaları inceleme.
 - **Haftalık Ödev Durumu:** Çocuğun ödevlerini, teslim tarihlerini, soru hedefini ve tamamlanma oranını canlı takip etme.
 - **Ders ve Ödeme Takibi:** Yapılan ders saatleri, yaklaşan dersler ve kalan/ödenen ders ücretleri.
-- **Gelişim Raporu:** Deneme net grafikleri, haftalık soru çözümü ve zayıf kalınan konular.
+- **Gelişim Raporu:** Deneme net grafikleri, haftalık soru çözümü ve zayıf kalınan konular. Portal açıkken veriler dakikada bir yenilenir.
 - **Öğretmen Notları:** Öğretmenin sadece veliye özel bıraktığı bilgilendirme mesajları.
 
 ---
@@ -112,6 +112,8 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=1234567890
 NEXT_PUBLIC_FIREBASE_APP_ID=1:1234567890:web:...
 ```
 
+Öğretmen kodunun doğrulanması, veli portalı ve Gemini rotasının çalışması için sunucuda Firebase Admin kimlik bilgileri gerekir. Google Application Default Credentials yapılandırılmadıysa hizmet hesabı JSON metnini `FIREBASE_SERVICE_ACCOUNT_JSON` ortam değişkenine ekleyin. Görsel ve PDF aktarımında ortak Gemini anahtarı kullanılacaksa `GEMINI_API_KEY` tanımlayın.
+
 ### 4. Firebase Authentication Domain İznini Ekleyin (Önemli!)
 Vercel size `proje-adi.vercel.app` şeklinde bir domain verecektir:
 1. [Firebase Console](https://console.firebase.google.com/)'a gidin.
@@ -156,10 +158,15 @@ Veritabanı güvenliği için projenin kök dizininde yer alan `firestore.rules`
 2. `firestore.rules` dosyasının içeriğini yapıştırın.
 3. **Publish** butonuna tıklayın.
 
-Bu kurallar:
-- Öğretmenlerin sadece kendi öğrencilerini ve derslerini yönetmesini,
-- Öğrencilerin yalnızca kendi ödev ve sorularına erişmesini,
-- Velilerin yalnızca sahip oldukları gizli token üzerinden salt-okunur özet (`parentViews`) görmesini garanti eder.
+Kurallar, öğretmen ve öğrenci erişimini hesap ilişkisi, kayıt sahipliği ve not hedef kitlesi üzerinden denetler. Veli portalı öğrencinin mevcut bağlantı kodunu sunucuda doğrular ve güncel kayıtları salt okunur olarak döndürür. Eski `parentViews` belgelerine doğrudan istemci erişimi kapalıdır.
+
+Güncellemeyi yayımlarken önce Firebase Admin yapılandırmasıyla uygulamayı yayımlayın. Ardından güncel Firestore kurallarını etkinleştirin.
+
+Kuralları yerel emülatörde denetlemek için Java ve Firebase CLI ile şu komutu çalıştırın:
+
+```bash
+npx firebase-tools emulators:exec --only firestore --project demo-ogrenci-takip "npm run test:rules"
+```
 
 ---
 
@@ -176,7 +183,9 @@ Bu kurallar:
 | `question_logs` | Günlük çözülen soru logları (grafik ve streak beslemesi) |
 | `exam_results` | Deneme sınavı sonuçları (D/Y/B, netler, zayıf konular) |
 | `notes` | Öğretmenden öğrenci veya veliye yönelik duyuru/mesajlar |
-| `parentViews` | Veli portalı için şifresiz, optimize edilmiş salt-okunur özet dokümanları |
+| `users/{teacherId}/scheduleImports` | Program yeniden aktarıldığında aynı ders ve görevlerin çift yazılmasını önleyen işaretler |
+| `scheduleApiQuotas` | Sunucu tarafından tutulan Gemini istek sayaçları |
+| `notifications` | Öğretmen ve öğrenciler arasındaki uygulama içi bildirimler |
 
 ---
 

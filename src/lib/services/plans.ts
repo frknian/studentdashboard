@@ -14,9 +14,14 @@ import type { PlanItem, PlanType } from "@/lib/types";
 
 export function subscribePlans(
   studentId: string,
-  cb: (plans: PlanItem[]) => void
+  cb: (plans: PlanItem[]) => void,
+  teacherId?: string
 ): () => void {
-  const q = query(collection(db(), "plans"), where("studentId", "==", studentId));
+  const q = query(
+    collection(db(), "plans"),
+    where("studentId", "==", studentId),
+    ...(teacherId ? [where("teacherId", "==", teacherId)] : [])
+  );
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlanItem);
     list.sort((a, b) => {
@@ -27,7 +32,7 @@ export function subscribePlans(
   });
 }
 
-export async function addPlan(data: {
+export function newPlanFields(data: {
   teacherId: string;
   studentId: string;
   type: PlanType;
@@ -36,15 +41,19 @@ export async function addPlan(data: {
   subject?: string;
   topic?: string;
   targetQuestions: number;
-}): Promise<void> {
-  await addDoc(collection(db(), "plans"), {
+}) {
+  return {
     ...data,
     isCompleted: false,
     solvedQuestions: 0,
     studentNote: "",
     completedAt: null,
     createdAt: serverTimestamp(),
-  });
+  };
+}
+
+export async function addPlan(data: Parameters<typeof newPlanFields>[0]): Promise<void> {
+  await addDoc(collection(db(), "plans"), newPlanFields(data));
 }
 
 export async function completePlan(

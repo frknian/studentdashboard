@@ -1,150 +1,177 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
     function signedIn() {
       return request.auth != null;
     }
 
-    function myProfile() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function isUser(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function profile(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
     }
 
     function isTeacher() {
-      return signedIn() && myProfile().role == 'TEACHER';
+      return signedIn() && profile(request.auth.uid).role == 'TEACHER';
+    }
+
+    function isTeacherCode(uid) {
+      return uid is string && uid.matches('^[A-Za-z0-9_-]{1,128}$')
+        && profile(uid).role == 'TEACHER';
+    }
+
+    function linkedStudent(studentId, teacherId) {
+      return studentId is string && studentId.matches('^[A-Za-z0-9_-]{1,128}$')
+        && profile(studentId).role == 'STUDENT'
+        && profile(studentId).teacherId == teacherId;
+    }
+
+    function canReadRecord() {
+      return isUser(resource.data.teacherId) || isUser(resource.data.studentId);
+    }
+
+    function teacherRecord() {
+      return isUser(resource.data.teacherId) && isTeacher();
+    }
+
+    function teacherCreatesRecord() {
+      return isUser(request.resource.data.teacherId) && isTeacher()
+        && linkedStudent(request.resource.data.studentId, request.auth.uid);
+    }
+
+    function studentCreatesRecord() {
+      return isUser(request.resource.data.studentId) && profile(request.auth.uid).role == 'STUDENT'
+        && request.resource.data.teacherId == profile(request.auth.uid).get('teacherId', '');
+    }
+
+    function changesOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
 
     match /users/{userId} {
-      allow get: if signedIn()
-        && (request.auth.uid == userId
-            || resource.data.teacherId == request.auth.uid
-            || isTeacher());
-      allow list: if isTeacher();
-      allow create: if signedIn() && request.auth.uid == userId;
-      allow update: if signedIn()
-        && (request.auth.uid == userId
-            || (isTeacher() && resource.data.teacherId == request.auth.uid));
-      allow delete: if false;
+      allow get: if isUser(userId)
+        || (isTeacher() && resource.data.teacherId == request.auth.uid && resource.data.role == 'STUDENT');
+      allow list: if isTeacher() && resource.data.teacherId == request.auth.uid && resource.data.role == 'STUDENT';
+      allow create: if isUser(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.kvkkAcceptedAt == request.time
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.kvkkVersion is string
+        && (
+          (request.resource.data.role == 'TEACHER'
+            && request.resource.data.keys().hasOnly([
+              'uid', 'role', 'displayName', 'email', 'createdAt', 'kvkkAcceptedAt', 'kvkkVersion'
+            ]))
+          || (request.resource.data.role == 'STUDENT'
+            && isTeacherCode(request.resource.data.teacherId)
+            && request.resource.data.parentToken.matches('^[a-fA-F0-9-]{36}$')
+            && request.resource.data.keys().hasOnly([
+              'uid', 'role', 'displayName', 'email', 'createdAt', 'kvkkAcceptedAt', 'kvkkVersion',
+              'teacherId', 'parentToken', 'grade', 'targetGroup', 'enrolledSubjects',
+              'weeklyTarget', 'streak', 'lastActionDate'
+            ]))
+        );
+      allow update: if (
+          isUser(userId) && changesOnly(['displayName', 'avatarIcon', 'streak', 'lastActionDate'])
+        ) || (
+          isTeacher() && resource.data.teacherId == request.auth.uid && resource.data.role == 'STUDENT'
+          && (
+            changesOnly([
+              'grade', 'targetGroup', 'enrolledSubjects', 'parentName', 'parentPhone',
+              'studentPhone', 'schoolName', 'hourlyRate', 'weeklyTarget'
+            ])
+            || (changesOnly(['teacherId', 'parentToken'])
+              && !request.resource.data.keys().hasAny(['teacherId', 'parentToken']))
+          )
+        );
+
+      match /scheduleImports/{importId} {
+        allow get: if isUser(userId);
+        allow create, update: if isUser(userId) && isTeacher()
+          && request.resource.data.keys().hasOnly(['lesson', 'plan', 'updatedAt'])
+          && request.resource.data.lesson is bool && request.resource.data.plan is bool
+          && request.resource.data.updatedAt == request.time;
+      }
     }
 
     match /lessons/{lessonId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid;
-      allow update: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            // Öğrenci yalnızca ders onayı / saat teklifi yapabilir
-            || (request.auth.uid == resource.data.studentId
-                && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['status', 'proposedTime'])));
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord();
+      allow update: if
+        (teacherRecord() && changesOnly(['status', 'paymentStatus', 'parentNote', 'startTime', 'proposedTime', 'price']))
+        || (isUser(resource.data.studentId) && changesOnly(['status', 'proposedTime'])
+          && resource.data.status in ['PENDING', 'CONFIRMED']
+          && request.resource.data.status in ['PENDING', 'CONFIRMED', 'CANCELLED']);
+      allow delete: if teacherRecord();
     }
 
     match /tasks/{taskId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid;
-      allow update: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            // Öğrenci yalnızca ilerleme ve tamamlama alanlarını değiştirebilir
-            || (request.auth.uid == resource.data.studentId
-                && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['completedQuestions', 'isCompleted', 'feedback'])));
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord();
+      allow update: if
+        (teacherRecord() && changesOnly(['title', 'subject', 'topic', 'description', 'driveLink', 'targetQuestions', 'dueDate']))
+        || (isUser(resource.data.studentId) && changesOnly(['completedQuestions', 'isCompleted', 'feedback']));
+      allow delete: if teacherRecord();
     }
 
     match /questions/{questionId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if signedIn()
-        && request.auth.uid == request.resource.data.studentId;
-      allow update: if signedIn()
-        && (
-          (request.auth.uid == resource.data.teacherId
-            && request.resource.data.diff(resource.data).affectedKeys()
-                .hasOnly(['status', 'solutionImageData', 'solutionText', 'solvedAt']))
-          || (request.auth.uid == resource.data.studentId
-            && request.resource.data.diff(resource.data).affectedKeys()
-                .hasOnly(['status']))
-        );
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
+      allow read: if canReadRecord();
+      allow create: if studentCreatesRecord();
+      allow update: if
+        (teacherRecord() && changesOnly(['status', 'solutionImageData', 'solutionText', 'solvedAt']))
+        || (isUser(resource.data.studentId) && changesOnly(['status']));
+      allow delete: if teacherRecord();
     }
 
     match /plans/{planId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid;
-      // Öğrenci yalnızca tamamlama alanlarını değiştirebilir
-      allow update: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || (request.auth.uid == resource.data.studentId
-                && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['isCompleted', 'solvedQuestions', 'studentNote', 'completedAt'])));
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord();
+      allow update: if (teacherRecord() || isUser(resource.data.studentId))
+        && changesOnly(['isCompleted', 'solvedQuestions', 'studentNote', 'completedAt']);
+      allow delete: if teacherRecord();
     }
 
     match /question_logs/{logId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if signedIn()
-        && (request.auth.uid == request.resource.data.studentId
-            || request.auth.uid == request.resource.data.teacherId);
-      allow update, delete: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord() || studentCreatesRecord();
+      allow update: if (teacherRecord() || isUser(resource.data.studentId)) && changesOnly(['count', 'date']);
+      allow delete: if teacherRecord() || isUser(resource.data.studentId);
     }
 
     match /notes/{noteId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
-      allow update: if false;
+      allow read: if isUser(resource.data.teacherId)
+        || (isUser(resource.data.studentId) && resource.data.audience in ['STUDENT', 'BOTH']);
+      allow create: if teacherCreatesRecord() && request.resource.data.audience in ['STUDENT', 'PARENT', 'BOTH'];
+      allow delete: if teacherRecord();
     }
 
     match /materials/{materialId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && request.auth.uid == resource.data.teacherId;
-      allow update: if false;
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord();
+      allow delete: if teacherRecord();
     }
 
     match /exam_results/{examId} {
-      allow read: if signedIn()
-        && (request.auth.uid == resource.data.teacherId
-            || request.auth.uid == resource.data.studentId);
-      allow create: if signedIn()
-        && (request.auth.uid == request.resource.data.studentId
-            || request.auth.uid == request.resource.data.teacherId);
-      allow update, delete: if isTeacher()
-        && request.auth.uid == resource.data.teacherId;
-    }
-
-    // Veli görünümü: bağlantıyı (token) bilen herkes TEK dokümanı okuyabilir.
-    // Listeleme kapalıdır; içerik yalnızca öğretmen tarafından yazılır.
-    match /parentViews/{token} {
-      allow get: if true;
-      allow list: if false;
-      allow write: if isTeacher();
+      allow read: if canReadRecord();
+      allow create: if teacherCreatesRecord() || studentCreatesRecord();
+      allow update: if (teacherRecord() || isUser(resource.data.studentId))
+        && changesOnly(['examName', 'date', 'scores', 'totalNet', 'weakTopics']);
+      allow delete: if teacherRecord() || isUser(resource.data.studentId);
     }
 
     match /notifications/{notificationId} {
-      allow read, update, delete: if signedIn()
-        && request.auth.uid == resource.data.recipientId;
-      allow create: if signedIn();
+      allow read, delete: if isUser(resource.data.recipientId);
+      allow update: if isUser(resource.data.recipientId) && changesOnly(['read']);
+      allow create: if isUser(request.resource.data.senderId)
+        && request.resource.data.link in [null, '/panel', '/panel/analiz', '/panel/program', '/panel/sorular', '/panel/takvim']
+        && (
+          (isTeacher() && linkedStudent(request.resource.data.recipientId, request.auth.uid))
+          || (profile(request.auth.uid).role == 'STUDENT'
+            && profile(request.auth.uid).teacherId == request.resource.data.recipientId)
+        );
     }
   }
 }

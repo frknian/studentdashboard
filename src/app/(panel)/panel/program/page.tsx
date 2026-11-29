@@ -26,7 +26,6 @@ import {
 import { addLesson } from "@/lib/services/lessons";
 import { createNotification } from "@/lib/services/notifications";
 import { subscribeStudents, touchStreak } from "@/lib/services/users";
-import { refreshParentView } from "@/lib/services/parent";
 import {
   PLAN_TYPE_LABELS,
   type PlanItem,
@@ -135,19 +134,6 @@ function AddPlanModal({
   const [lessonTime, setLessonTime] = useState("14:00");
   const [lessonDuration, setLessonDuration] = useState("60");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setSubject(availableSubjects[0] || "Matematik");
-      setTopic("");
-      setCustomTopic("");
-      setTarget("");
-      setAddToCalendar(false);
-      setLessonTime("14:00");
-      setLessonDuration("60");
-      setSaving(false);
-    }
-  }, [isOpen, availableSubjects]);
 
   const topicsForSubject = useMemo(() => {
     return getTopics(subject, studentGrade, targetGroup);
@@ -355,14 +341,6 @@ function StudentCompleteModal({
   const [solved, setSolved] = useState("");
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setSolved("");
-      setNote("");
-      setSaving(false);
-    }
-  }, [isOpen]);
 
   if (!isOpen || !plan) return null;
 
@@ -598,13 +576,14 @@ export default function ProgramPage() {
           </Card>
         )}
 
-        <ScheduleImportModal
-          isOpen={showImportModal}
-          onClose={() => setShowImportModal(false)}
-          students={students}
-          initialStudentId={selectedStudent}
-          initialImportMode="STUDY_PLAN"
-        />
+        {showImportModal && (
+          <ScheduleImportModal
+            onClose={() => setShowImportModal(false)}
+            students={students}
+            initialStudentId={selectedStudent}
+            initialImportMode="STUDY_PLAN"
+          />
+        )}
       </div>
     );
   }
@@ -668,8 +647,8 @@ function ProgramView({
   }, [studentProfile]);
 
   useEffect(() => {
-    return subscribePlans(studentId, setPlans);
-  }, [studentId]);
+    return subscribePlans(studentId, setPlans, isTeacher ? teacherId : undefined);
+  }, [studentId, teacherId, isTeacher]);
 
   const byPeriod = useMemo(() => {
     const map = new Map<string, PlanItem[]>();
@@ -736,12 +715,10 @@ function ProgramView({
       }).catch(() => {});
     }
 
-    refreshParentView(studentId).catch(() => {});
   }
 
   async function handleDeletePlan(plan: PlanItem) {
     await deletePlan(plan.id);
-    refreshParentView(studentId).catch(() => {});
   }
 
   async function handleStudentComplete(planId: string, solved: number, note: string) {
@@ -756,7 +733,6 @@ function ProgramView({
     );
     await touchStreak(profile!);
     refreshProfile();
-    refreshParentView(studentId).catch(() => {});
 
     const targetTeacher = profile?.teacherId ?? teacherId;
     if (targetTeacher && !isTeacher) {
@@ -773,7 +749,6 @@ function ProgramView({
 
   async function handleUncomplete(planId: string) {
     await uncompletePlan(planId);
-    refreshParentView(studentId).catch(() => {});
   }
 
   /* ---------------- Günlük Görünüm ---------------- */
@@ -1201,12 +1176,14 @@ function ProgramView({
       )}
 
       {/* Bağımsız Öğrenci Tamamlama Modalı */}
-      <StudentCompleteModal
-        isOpen={Boolean(completeModalPlan)}
-        plan={completeModalPlan}
-        onClose={() => setCompleteModalPlan(null)}
-        onComplete={handleStudentComplete}
-      />
+      {completeModalPlan && (
+        <StudentCompleteModal
+          isOpen={Boolean(completeModalPlan)}
+          plan={completeModalPlan}
+          onClose={() => setCompleteModalPlan(null)}
+          onComplete={handleStudentComplete}
+        />
+      )}
     </div>
   );
 }

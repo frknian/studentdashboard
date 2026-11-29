@@ -4,8 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import UserAvatar from "@/components/UserAvatar";
 import {
-  BookOpen,
-  CheckCircle2,
   Clock,
   Download,
   ExternalLink,
@@ -29,7 +27,6 @@ import {
   YAxis,
 } from "recharts";
 import { Badge, Card, ProgressBar, SectionTitle } from "@/components/ui";
-import { fetchParentView } from "@/lib/services/parent";
 import {
   PAYMENT_STATUS_LABELS,
   PLAN_TYPE_LABELS,
@@ -40,6 +37,10 @@ import { getGradeLabel } from "@/lib/curriculum";
 
 export default function ParentPage() {
   const { token } = useParams<{ token: string }>();
+  return <ParentPortal key={token} token={token} />;
+}
+
+function ParentPortal({ token }: { token: string }) {
   const [view, setView] = useState<ParentView | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -47,28 +48,62 @@ export default function ParentPage() {
 
   useEffect(() => {
     if (!token) return;
-    fetchParentView(token)
-      .then((v) => {
-        if (v) {
-          setView(v);
+    const controller = new AbortController();
+    let pending = false;
+
+    async function load() {
+      if (pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const response = await fetch(`/api/veli/${encodeURIComponent(token)}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (response.status === 404) {
+          if (controller.signal.aborted) return;
+          setView(null);
+          setError("");
+          setNotFound(true);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const data: ParentView = await response.json();
+        if (controller.signal.aborted) return;
+        setView(data);
+        setNotFound(false);
+        setError("");
+        try {
           localStorage.setItem("parentToken", token);
-        } else setNotFound(true);
-      })
-      .catch((err) => {
-        const code =
-          err && typeof err === "object" && "code" in err
-            ? String((err as { code: string }).code)
-            : "";
-        setError(code || "Bilinmeyen hata");
-      })
-      .finally(() => setLoading(false));
+        } catch {
+          // Portal tarayıcı depolaması kapalıyken de açılır.
+        }
+      } catch {
+        if (!controller.signal.aborted) setError("Güncel veriler yüklenemedi. Lütfen tekrar deneyin.");
+      } finally {
+        pending = false;
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+
+    function loadWhenVisible() {
+      if (document.visibilityState === "visible") void load();
+    }
+
+    void load();
+    const interval = window.setInterval(loadWhenVisible, 60_000);
+    document.addEventListener("visibilitychange", loadWhenVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", loadWhenVisible);
+    };
   }, [token]);
 
   const nextLesson = useMemo(() => {
     if (!view) return null;
     const now = new Date();
     return (
-      view.lessons.find(
+      view.lessons.findLast(
         (l) => new Date(l.startTime) > now && l.status !== "CANCELLED"
       ) ?? null
     );
@@ -107,7 +142,7 @@ export default function ParentPage() {
         <GraduationCap className="text-slate-300" size={48} />
         <h1 className="text-lg font-bold">Bir Hata Oluştu</h1>
         <p className="text-sm text-slate-500">
-          Veli özeti okunurken hata: <code className="font-mono">{error}</code>
+          {error}
         </p>
       </div>
     );
@@ -440,7 +475,7 @@ export default function ParentPage() {
                   </div>
                 )}
 
-                {m.files && m.files.length > 0 ? (
+                {m.files.length > 0 && (
                   <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-2">
                     <p className="text-[11px] font-semibold text-slate-400 uppercase">Ekli Dosyalar:</p>
                     {m.files.map((f, fi) => (
@@ -450,7 +485,7 @@ export default function ParentPage() {
                           <span className="truncate">{f.name}</span>
                         </span>
                         <a
-                          href={f.dataUrl}
+                          href={f.href}
                           download={f.name}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:underline"
                         >
@@ -459,11 +494,7 @@ export default function ParentPage() {
                       </div>
                     ))}
                   </div>
-                ) : m.fileNames && m.fileNames.length > 0 ? (
-                  <p className="mt-2 text-[11px] text-slate-400">
-                    Ekli Materyaller: {m.fileNames.join(", ")}
-                  </p>
-                ) : null}
+                )}
               </Card>
             ))}
           </div>
@@ -629,11 +660,7 @@ export default function ParentPage() {
       </div>
 
       <p className="mt-8 text-center text-[11px] text-slate-400">
-        Bu ekran salt okunurdur ve öğretmeniniz tarafından güncellenir.
-        {view.updatedAt &&
-          ` Son güncelleme: ${view.updatedAt
-            .toDate()
-            .toLocaleString("tr-TR")}`}
+        Veriler bu ekran açıkken dakikada bir yenilenir.
       </p>
     </div>
   );

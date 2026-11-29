@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import {
   Bar,
@@ -20,7 +20,7 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { Card, PageHeader, SectionTitle } from "@/components/ui";
 import StudentPicker from "@/components/StudentPicker";
-import { addExam, subscribeExams } from "@/lib/services/exams";
+import { addExam, deleteExam, subscribeExams, updateExam } from "@/lib/services/exams";
 import {
   addQuestionLog,
   subscribeQuestionLogs,
@@ -30,7 +30,7 @@ import { subscribePlans } from "@/lib/services/plans";
 import { subscribeQuestions } from "@/lib/services/questions";
 import { createNotification } from "@/lib/services/notifications";
 import { EXAM_SUBJECTS, QUESTION_TOPICS } from "@/lib/examConfig";
-import { getSubjects, getTopics } from "@/lib/curriculum";
+import { getSubjects } from "@/lib/curriculum";
 import {
   addDays,
   computeNet,
@@ -73,6 +73,13 @@ export default function AnalysisPage() {
   const [weakInput, setWeakInput] = useState("");
   const [inputs, setInputs] = useState<Record<string, { d: string; y: string; b: string }>>({});
   const [saving, setSaving] = useState(false);
+  const examFormRef = useRef<HTMLDivElement>(null);
+  const [editingExam, setEditingExam] = useState<ExamResult | null>(null);
+  const [examError, setExamError] = useState("");
+
+  useEffect(() => {
+    if (showForm && editingExam) examFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [showForm, editingExam]);
 
   useEffect(() => {
     if (!profile || !isTeacher) return;
@@ -87,10 +94,11 @@ export default function AnalysisPage() {
     if (!profile) return;
     const studentId = isTeacher ? selectedStudent : profile.uid;
     if (!studentId) return;
-    const u1 = subscribeExams(studentId, setExams);
-    const u2 = subscribeQuestionLogs(studentId, setLogs);
-    const u3 = subscribePlans(studentId, setPlansData);
-    const u4 = subscribeQuestions({ studentId }, setQuestionsData);
+    const teacherId = isTeacher ? profile.uid : undefined;
+    const u1 = subscribeExams(studentId, setExams, teacherId);
+    const u2 = subscribeQuestionLogs(studentId, setLogs, teacherId);
+    const u3 = subscribePlans(studentId, setPlansData, teacherId);
+    const u4 = subscribeQuestions({ studentId, teacherId }, setQuestionsData);
     return () => {
       u1();
       u2();
@@ -99,7 +107,7 @@ export default function AnalysisPage() {
     };
   }, [profile, isTeacher, selectedStudent]);
 
-  const subjects = useMemo(() => {
+  const availableSubjects = useMemo(() => {
     if (activeStudent?.enrolledSubjects && activeStudent.enrolledSubjects.length > 0) {
       return activeStudent.enrolledSubjects;
     }
@@ -109,6 +117,10 @@ export default function AnalysisPage() {
     const group = activeStudent?.targetGroup ?? "LGS";
     return EXAM_SUBJECTS[group];
   }, [activeStudent]);
+  const subjects = useMemo(
+    () => [...new Set([...availableSubjects, ...Object.keys(editingExam?.scores ?? {})])],
+    [availableSubjects, editingExam],
+  );
 
   /* ------------------------- türetilmiş veriler ------------------------- */
 
@@ -261,8 +273,39 @@ export default function AnalysisPage() {
     setLogCount("");
   }
 
+  function openExamForm(exam: ExamResult | null) {
+    setEditingExam(exam);
+    setExamError("");
+    setExamName(exam?.examName ?? "");
+    setExamDate(exam ? exam.date.toDate().toISOString().slice(0, 10) : dateKey());
+    setWeakInput(exam?.weakTopics?.join(", ") ?? "");
+    setInputs(Object.fromEntries(Object.entries(exam?.scores ?? {}).map(([subject, score]) => [
+      subject,
+      { d: String(score.dogru), y: String(score.yanlis), b: String(score.bos ?? 0) },
+    ])));
+    setShowForm(true);
+  }
+
+  async function handleDeleteExam(exam: ExamResult) {
+    if (saving || !window.confirm(`“${exam.examName}” deneme sonucu silinsin mi?`)) return;
+    setSaving(true);
+    setExamError("");
+    try {
+      await deleteExam(exam.id);
+      if (editingExam?.id === exam.id) {
+        setEditingExam(null);
+        setShowForm(false);
+      }
+    } catch {
+      setExamError("Deneme sonucu silinemedi. Lütfen tekrar deneyin.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSaveExam() {
-    if (!activeStudent || !examName.trim() || !examDate) return;
+    if (saving || !activeStudent || !examName.trim() || !examDate) return;
+    setExamError("");
     setSaving(true);
     try {
       const scores: Record<string, SubjectScore> = {};
@@ -277,15 +320,24 @@ export default function AnalysisPage() {
         .split(/[,;\n]/)
         .map((t) => t.trim())
         .filter(Boolean);
-      await addExam({
-        studentId: activeStudent.uid,
-        teacherId: activeStudent.teacherId ?? profile!.uid,
-        examType: activeStudent.targetGroup ?? "LGS",
+      const fields = {
         examName: examName.trim(),
         date: new Date(examDate),
         scores,
         totalNet: Math.round(totalNet * 100) / 100,
         weakTopics: weakTopicsList,
+      };
+      if (editingExam) {
+        await updateExam(editingExam.id, fields);
+        setShowForm(false);
+        setEditingExam(null);
+        return;
+      }
+      await addExam({
+        ...fields,
+        studentId: activeStudent.uid,
+        teacherId: activeStudent.teacherId ?? "",
+        examType: activeStudent.targetGroup ?? "LGS",
       });
 
       if (!isTeacher && activeStudent.teacherId) {
@@ -317,6 +369,8 @@ export default function AnalysisPage() {
       setExamDate("");
       setWeakInput("");
       setInputs({});
+    } catch {
+      setExamError("Deneme sonucu kaydedilemedi. Lütfen tekrar deneyin.");
     } finally {
       setSaving(false);
     }
@@ -331,7 +385,7 @@ export default function AnalysisPage() {
         subtitle="Deneme sonuçları ve soru istatistikleri"
         action={
           <button
-            onClick={() => setShowForm((v) => !v)}
+            onClick={() => showForm ? setShowForm(false) : openExamForm(null)}
             disabled={!hasStudent}
             className="flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-600/25 disabled:opacity-40"
           >
@@ -345,7 +399,16 @@ export default function AnalysisPage() {
           <StudentPicker
             students={students}
             value={selectedStudent}
-            onChange={setSelectedStudent}
+            onChange={(id) => {
+              setSelectedStudent(id);
+              setEditingExam(null);
+              setShowForm(false);
+              setExamError("");
+              setExams([]);
+              setLogs([]);
+              setPlansData([]);
+              setQuestionsData([]);
+            }}
           />
         </div>
       )}
@@ -584,10 +647,11 @@ export default function AnalysisPage() {
             )}
           </Card>
 
-          {/* Deneme ekleme formu */}
+          {examError && <p role="alert" className="text-sm text-rose-600">{examError}</p>}
+          {/* Deneme formu */}
           {showForm && activeStudent && (
-            <>
-              <SectionTitle title="Yeni Deneme" />
+            <div ref={examFormRef} className="scroll-mt-20">
+              <SectionTitle title={editingExam ? "Denemeyi Düzenle" : "Yeni Deneme"} />
               <Card className="space-y-3">
                 <input
                   type="text"
@@ -672,7 +736,7 @@ export default function AnalysisPage() {
                   {saving ? "Kaydediliyor..." : "Denemeyi Kaydet"}
                 </button>
               </Card>
-            </>
+            </div>
           )}
 
           {/* Geçmiş denemeler */}
@@ -697,6 +761,12 @@ export default function AnalysisPage() {
                         {t}
                       </span>
                     ))}
+                  </div>
+                )}
+                {exam.studentId === activeStudent?.uid && (
+                  <div className="mt-3 flex gap-4 text-xs font-semibold">
+                    <button type="button" disabled={saving} onClick={() => openExamForm(exam)} className="text-indigo-600 disabled:opacity-50">Düzenle</button>
+                    <button type="button" disabled={saving} onClick={() => handleDeleteExam(exam)} className="text-rose-600 disabled:opacity-50">Sil</button>
                   </div>
                 )}
               </Card>

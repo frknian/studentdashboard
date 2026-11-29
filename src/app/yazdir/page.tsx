@@ -35,7 +35,11 @@ function PrintContent() {
       if (!isOwner && !isTeacher) throw new Error("denied");
       const [userSnap, plansSnap] = await Promise.all([
         getDoc(doc(db(), "users", studentId)),
-        getDocs(query(collection(db(), "plans"), where("studentId", "==", studentId))),
+        getDocs(query(
+          collection(db(), "plans"),
+          where("studentId", "==", studentId),
+          ...(isTeacher && !isOwner ? [where("teacherId", "==", profile.uid)] : []),
+        )),
       ]);
       if (userSnap.exists()) setStudent(userSnap.data() as UserProfile);
       setPlans(plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlanItem));

@@ -18,7 +18,6 @@ import {
   Trash2,
   X,
   CalendarDays,
-  Clock,
   Sparkles,
 } from "lucide-react";
 import { Timestamp } from "firebase/firestore";
@@ -37,7 +36,6 @@ import {
 import { subscribeStudents } from "@/lib/services/users";
 import { subscribePlans } from "@/lib/services/plans";
 import { createNotification } from "@/lib/services/notifications";
-import { refreshParentView } from "@/lib/services/parent";
 import {
   addMaterial,
   deleteMaterial,
@@ -86,8 +84,10 @@ function LessonMaterials({
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    return subscribeMaterialsForLesson(lesson.id, setMaterials);
-  }, [lesson.id]);
+    return subscribeMaterialsForLesson(lesson.id, isTeacher
+      ? { field: "teacherId", uid: lesson.teacherId }
+      : { field: "studentId", uid: lesson.studentId }, setMaterials);
+  }, [lesson.id, lesson.teacherId, lesson.studentId, isTeacher]);
 
   async function handleSave() {
     if (!title.trim() && !desc.trim() && !driveLink.trim() && files.length === 0) return;
@@ -103,7 +103,6 @@ function LessonMaterials({
         driveLink: driveLink.trim() || undefined,
         files,
       });
-      refreshParentView(lesson.studentId).catch(() => {});
       setTitle("");
       setDesc("");
       setDriveLink("");
@@ -190,7 +189,6 @@ function LessonMaterials({
                 <button
                   onClick={async () => {
                     await deleteMaterial(m.id);
-                    refreshParentView(lesson.studentId).catch(() => {});
                   }}
                   className="p-1 text-slate-300 hover:text-rose-500"
                   aria-label="İçeriği sil"
@@ -499,9 +497,8 @@ export default function CalendarPage() {
     if (!profile) return;
     if (isTeacher) {
       if (selectedStudent) {
-        return subscribePlans(selectedStudent, setPlans);
+        return subscribePlans(selectedStudent, setPlans, profile.uid);
       }
-      setPlans([]);
       return;
     }
     return subscribePlans(profile.uid, setPlans);
@@ -547,11 +544,6 @@ export default function CalendarPage() {
   }, [weekLessons]);
 
   if (!profile) return null;
-
-  async function afterMutation(studentId: string) {
-    // Veli özetini arka planda güncelle
-    refreshParentView(studentId).catch(() => {});
-  }
 
   async function handleAddLesson() {
     const student = students.find((s) => s.uid === formStudent);
@@ -602,7 +594,6 @@ export default function CalendarPage() {
       link: "/panel/takvim",
     }).catch(() => {});
 
-    await afterMutation(student.uid);
     setShowForm(false);
     setFormDate("");
     setFormSubject("");
@@ -613,17 +604,17 @@ export default function CalendarPage() {
 
   async function handleStatus(lesson: Lesson, status: Lesson["status"]) {
     await updateLesson(lesson.id, { status });
-    await afterMutation(lesson.studentId);
+
   }
 
   async function handlePayment(lesson: Lesson, paymentStatus: PaymentStatus) {
     await updateLesson(lesson.id, { paymentStatus });
-    await afterMutation(lesson.studentId);
+
   }
 
   async function handleSaveNote(lesson: Lesson) {
     await updateLesson(lesson.id, { parentNote: noteText });
-    await afterMutation(lesson.studentId);
+
     setNoteFor(null);
     setNoteText("");
   }
@@ -664,7 +655,6 @@ export default function CalendarPage() {
       link: "/panel/takvim",
     }).catch(() => {});
 
-    await afterMutation(lesson.studentId);
   }
 
   return (
@@ -736,7 +726,10 @@ export default function CalendarPage() {
           <StudentPicker
             students={students}
             value={selectedStudent}
-            onChange={setSelectedStudent}
+            onChange={(id) => {
+              setPlans([]);
+              setSelectedStudent(id);
+            }}
           />
         </div>
       )}
@@ -1341,17 +1334,18 @@ export default function CalendarPage() {
           student={students.find((s) => s.uid === postLessonFor.studentId)}
           isOpen={Boolean(postLessonFor)}
           onClose={() => setPostLessonFor(null)}
-          onSaved={() => afterMutation(postLessonFor.studentId)}
+
         />
       )}
 
-      <ScheduleImportModal
-        isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
-        students={students}
-        initialStudentId={selectedStudent}
-        initialImportMode="LESSONS"
-      />
+      {showImportModal && (
+        <ScheduleImportModal
+          onClose={() => setShowImportModal(false)}
+          students={students}
+          initialStudentId={selectedStudent}
+          initialImportMode="LESSONS"
+        />
+      )}
     </div>
   );
 }

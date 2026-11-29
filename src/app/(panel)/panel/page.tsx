@@ -15,6 +15,7 @@ import {
   MessageCircleQuestion,
   MessageSquareText,
   Plus,
+  Pencil,
   Trash2,
   Users,
   Wallet,
@@ -32,11 +33,11 @@ import {
   completeTask,
   uncompleteTask,
   deleteTask,
+  updateTask,
 } from "@/lib/services/tasks";
 import { subscribeLessonsForTeacher } from "@/lib/services/lessons";
 import { subscribeStudents, touchStreak } from "@/lib/services/users";
 import { subscribeNotes } from "@/lib/services/notes";
-import { refreshParentView } from "@/lib/services/parent";
 import { getSubjects, getTopics } from "@/lib/curriculum";
 import type { Lesson, NoteItem, StudyTask, UserProfile } from "@/lib/types";
 import { formatTime, isSameMonth, weekKey, mondayOf, addDays } from "@/lib/utils";
@@ -337,6 +338,8 @@ function TeacherDashboard() {
   const [taskTarget, setTaskTarget] = useState("30");
   const [taskDueDate, setTaskDueDate] = useState("");
   const [taskBusy, setTaskBusy] = useState(false);
+  const [editingTask, setEditingTask] = useState<StudyTask | null>(null);
+  const [taskError, setTaskError] = useState("");
   const [selectedStudentTasks, setSelectedStudentTasks] = useState<StudyTask[]>([]);
   const [postLessonFor, setPostLessonFor] = useState<Lesson | null>(null);
 
@@ -351,12 +354,9 @@ function TeacherDashboard() {
   }, [profile]);
 
   useEffect(() => {
-    if (!taskStudent) {
-      setSelectedStudentTasks([]);
-      return;
-    }
-    return subscribeWeekTasks(taskStudent, weekKey(), setSelectedStudentTasks);
-  }, [taskStudent]);
+    if (!taskStudent || !profile) return;
+    return subscribeWeekTasks(taskStudent, weekKey(), setSelectedStudentTasks, profile.uid);
+  }, [taskStudent, profile]);
 
   const selectedStudentObj = useMemo(
     () => students.find((s) => s.uid === taskStudent),
@@ -366,15 +366,19 @@ function TeacherDashboard() {
   const availableSubjects = useMemo(() => {
     if (!selectedStudentObj) return [];
     if (selectedStudentObj.enrolledSubjects && selectedStudentObj.enrolledSubjects.length > 0) {
-      return selectedStudentObj.enrolledSubjects;
+      return [...new Set([...selectedStudentObj.enrolledSubjects, ...(editingTask?.subject ? [editingTask.subject] : [])])];
     }
-    return getSubjects(selectedStudentObj.grade, selectedStudentObj.targetGroup);
-  }, [selectedStudentObj]);
+    const subjects = getSubjects(selectedStudentObj.grade, selectedStudentObj.targetGroup);
+    return editingTask?.subject ? [...new Set([...subjects, editingTask.subject])] : subjects;
+  }, [selectedStudentObj, editingTask]);
 
   const availableTopics = useMemo(() => {
     if (!selectedStudentObj || !taskSubject) return [];
-    return getTopics(taskSubject, selectedStudentObj.grade, selectedStudentObj.targetGroup);
-  }, [selectedStudentObj, taskSubject]);
+    const topics = getTopics(taskSubject, selectedStudentObj.grade, selectedStudentObj.targetGroup);
+    return editingTask?.subject === taskSubject && editingTask.topic
+      ? [...new Set([...topics, editingTask.topic])]
+      : topics;
+  }, [selectedStudentObj, taskSubject, editingTask]);
 
   const stats = useMemo(() => {
     const now = new Date();
@@ -395,16 +399,35 @@ function TeacherDashboard() {
 
   if (!profile) return null;
 
-  async function handleAddTask() {
+  function selectTaskStudent(studentId: string) {
+    if (studentId === taskStudent) return;
+    setSelectedStudentTasks([]);
+    setTaskStudent(studentId);
+    setTaskSubject("");
+    setTaskTopic("");
+  }
+
+  function openTaskForm(task: StudyTask | null) {
+    setEditingTask(task);
+    setTaskError("");
+    setTaskTitle(task?.title ?? "");
+    setTaskSubject(task?.subject ?? "");
+    setTaskTopic(task?.topic ?? "");
+    setTaskDesc(task?.description ?? "");
+    setTaskDriveLink(task?.driveLink ?? "");
+    setTaskTarget(task ? String(task.targetQuestions) : "30");
+    setTaskDueDate(task?.dueDate ? task.dueDate.toDate().toISOString().slice(0, 10) : "");
+    setShowTaskForm(true);
+  }
+
+  async function handleSaveTask() {
     const target = parseInt(taskTarget, 10) || 0;
-    if (!taskStudent || !taskTitle.trim()) return;
+    if (taskBusy || !taskStudent || !taskTitle.trim() || target < 0) return;
+    setTaskError("");
     setTaskBusy(true);
     try {
       const due = taskDueDate ? new Date(taskDueDate) : null;
-      await addTask({
-        teacherId: profile!.uid,
-        studentId: taskStudent,
-        week: weekKey(),
+      const fields = {
         title: taskTitle.trim(),
         subject: taskSubject || undefined,
         topic: taskTopic || undefined,
@@ -412,17 +435,21 @@ function TeacherDashboard() {
         driveLink: taskDriveLink.trim() || undefined,
         targetQuestions: target,
         dueDate: due,
-      });
-      createNotification({
-        recipientId: taskStudent,
-        senderId: profile!.uid,
-        senderName: profile!.displayName || "Öğretmen",
-        title: "Yeni Ödev Eklendi 📚",
-        body: `${taskSubject ? `${taskSubject}: ` : ""}${taskTitle.trim()} (${target} Soru Hedefi)`,
-        link: "/panel",
-      }).catch(() => {});
+      };
+      if (editingTask) {
+        await updateTask(editingTask.id, fields);
+      } else {
+        await addTask({ ...fields, teacherId: profile!.uid, studentId: taskStudent, week: weekKey() });
+        createNotification({
+          recipientId: taskStudent,
+          senderId: profile!.uid,
+          senderName: profile!.displayName || "Öğretmen",
+          title: "Yeni Ödev Eklendi 📚",
+          body: `${taskSubject ? `${taskSubject}: ` : ""}${taskTitle.trim()} (${target} Soru Hedefi)`,
+          link: "/panel",
+        }).catch(() => {});
+      }
 
-      refreshParentView(taskStudent).catch(() => {});
       setTaskTitle("");
       setTaskDesc("");
       setTaskDriveLink("");
@@ -431,6 +458,8 @@ function TeacherDashboard() {
       setTaskTopic("");
       setTaskTarget("30");
       setShowTaskForm(false);
+    } catch {
+      setTaskError("Ödev kaydedilemedi. Lütfen tekrar deneyin.");
     } finally {
       setTaskBusy(false);
     }
@@ -461,7 +490,7 @@ function TeacherDashboard() {
 
       <div className="mt-3 grid grid-cols-2 gap-2.5">
         <button
-          onClick={() => setShowTaskForm(true)}
+          onClick={() => openTaskForm(null)}
           className="col-span-2 flex items-center gap-3 rounded-3xl bg-indigo-600 p-4 text-left text-white shadow-lg shadow-indigo-600/25"
         >
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15">
@@ -477,20 +506,16 @@ function TeacherDashboard() {
         <QuickLink href="/panel/analiz" icon={<LineChart size={20} />} label="Deneme Analizi" />
       </div>
 
-      <Sheet open={showTaskForm} onClose={() => setShowTaskForm(false)} title="Yeni Ödev / Görev">
+      <Sheet open={showTaskForm} onClose={() => setShowTaskForm(false)} title={editingTask ? "Ödevi Düzenle" : "Yeni Ödev / Görev"}>
         <div className="space-y-3">
           <div>
             <label className="text-xs font-semibold text-slate-600">Öğrenci</label>
             <div className="mt-1.5">
-              <StudentPicker
+              {editingTask ? <p className="text-sm">{selectedStudentObj?.displayName}</p> : <StudentPicker
                 students={students}
                 value={taskStudent}
-                onChange={(id) => {
-                  setTaskStudent(id);
-                  setTaskSubject("");
-                  setTaskTopic("");
-                }}
-              />
+                onChange={selectTaskStudent}
+              />}
             </div>
           </div>
 
@@ -601,6 +626,7 @@ function TeacherDashboard() {
             </div>
           </div>
 
+          {taskError && <p role="alert" className="text-sm text-rose-600">{taskError}</p>}
           <div className="sticky bottom-0 -mx-5 flex gap-2 bg-white px-5 pt-2">
             <button
               onClick={() => setShowTaskForm(false)}
@@ -609,15 +635,25 @@ function TeacherDashboard() {
               İptal
             </button>
             <button
-              onClick={handleAddTask}
+              onClick={handleSaveTask}
               disabled={taskBusy || !taskStudent || !taskTitle.trim()}
               className="flex-1 rounded-2xl bg-indigo-600 py-3.5 text-sm font-bold text-white disabled:opacity-50"
             >
-              {taskBusy ? "Kaydediliyor..." : "Ödevi Ver"}
+              {taskBusy ? "Kaydediliyor..." : editingTask ? "Değişiklikleri Kaydet" : "Ödevi Ver"}
             </button>
           </div>
         </div>
       </Sheet>
+
+      {students.length > 0 && (
+        <div className="space-y-2">
+          <SectionTitle title="Haftalık Ödevler" />
+          <StudentPicker students={students} value={taskStudent} onChange={selectTaskStudent} />
+          {taskStudent && selectedStudentTasks.length === 0 && (
+            <p className="text-sm text-slate-500">Bu hafta için ödev bulunamadı.</p>
+          )}
+        </div>
+      )}
 
       {/* Seçili Öğrencinin Bu Haftaki Ödevleri */}
       {taskStudent && selectedStudentTasks.length > 0 && (
@@ -664,16 +700,24 @@ function TeacherDashboard() {
                     )}
                   </div>
                 </div>
-                <button
-                  onClick={async () => {
-                    await deleteTask(t.id);
-                    refreshParentView(taskStudent).catch(() => {});
-                  }}
-                  className="-m-1 rounded-2xl p-2 text-slate-300 hover:bg-rose-50 hover:text-rose-500"
-                  aria-label="Ödevi sil"
-                >
-                  <Trash2 size={16} />
-                </button>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    onClick={() => openTaskForm(t)}
+                    className="-m-1 rounded-2xl p-2 text-slate-500 hover:text-indigo-600"
+                    aria-label="Ödevi düzenle"
+                  >
+                    <Pencil size={16} />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await deleteTask(t.id);
+                    }}
+                    className="-m-1 rounded-2xl p-2 text-slate-300 hover:bg-rose-50 hover:text-rose-500"
+                    aria-label="Ödevi sil"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
               </div>
             </Card>
           ))}
@@ -726,7 +770,6 @@ function TeacherDashboard() {
           student={students.find((s) => s.uid === postLessonFor.studentId)}
           isOpen={Boolean(postLessonFor)}
           onClose={() => setPostLessonFor(null)}
-          onSaved={() => refreshParentView(postLessonFor.studentId).catch(() => {})}
         />
       )}
     </div>

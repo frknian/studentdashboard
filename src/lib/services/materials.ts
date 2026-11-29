@@ -16,9 +16,10 @@ const MAX_FILE_BYTES = 700_000; // Firestore 1MB doküman sınırına karşı g�
 
 export function subscribeMaterialsForLesson(
   lessonId: string,
+  owner: { field: "teacherId" | "studentId"; uid: string },
   cb: (items: LessonMaterial[]) => void
 ): () => void {
-  const q = query(collection(db(), "materials"), where("lessonId", "==", lessonId));
+  const q = query(collection(db(), "materials"), where("lessonId", "==", lessonId), where(owner.field, "==", owner.uid));
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as LessonMaterial);
     list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
@@ -54,7 +55,7 @@ async function fileToMaterialFile(file: File): Promise<MaterialFile> {
   return { name: file.name, kind: "image", dataUrl: await blobToDataUrl(compressed) };
 }
 
-export async function addMaterial(data: {
+export async function newMaterialFields(data: {
   teacherId: string;
   studentId: string;
   lessonId: string;
@@ -62,7 +63,7 @@ export async function addMaterial(data: {
   description: string;
   driveLink?: string;
   files: File[];
-}): Promise<void> {
+}) {
   const files: MaterialFile[] = [];
   for (const f of data.files.slice(0, 5)) {
     files.push(await fileToMaterialFile(f));
@@ -71,7 +72,7 @@ export async function addMaterial(data: {
   if (total > 900_000) {
     throw new Error("Dosyalar toplamda çok büyük; daha az veya daha küçük dosya seçin.");
   }
-  await addDoc(collection(db(), "materials"), {
+  return {
     teacherId: data.teacherId,
     studentId: data.studentId,
     lessonId: data.lessonId,
@@ -80,7 +81,11 @@ export async function addMaterial(data: {
     driveLink: data.driveLink?.trim() || null,
     files,
     createdAt: serverTimestamp(),
-  });
+  };
+}
+
+export async function addMaterial(data: Parameters<typeof newMaterialFields>[0]): Promise<void> {
+  await addDoc(collection(db(), "materials"), await newMaterialFields(data));
 }
 
 export async function deleteMaterial(materialId: string): Promise<void> {

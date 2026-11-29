@@ -4,12 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { Badge, Card, PageHeader, SectionTitle } from "@/components/ui";
+import { Card, PageHeader, SectionTitle } from "@/components/ui";
 import {
   subscribeLessonsForTeacher,
   updateLesson,
 } from "@/lib/services/lessons";
-import { refreshParentView } from "@/lib/services/parent";
 import {
   PAYMENT_STATUS_LABELS,
   type Lesson,
@@ -73,7 +72,6 @@ export default function FinancePage() {
   async function togglePaid(lesson: Lesson) {
     const next = lesson.paymentStatus === "PAID" ? "UNPAID" : "PAID";
     await updateLesson(lesson.id, { paymentStatus: next });
-    refreshParentView(lesson.studentId).catch(() => {});
   }
 
   return (

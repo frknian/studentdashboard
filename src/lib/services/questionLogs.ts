@@ -12,11 +12,13 @@ import { dateKey } from "@/lib/utils";
 
 export function subscribeQuestionLogs(
   studentId: string,
-  cb: (logs: QuestionLog[]) => void
+  cb: (logs: QuestionLog[]) => void,
+  teacherId?: string
 ): () => void {
   const q = query(
     collection(db(), "question_logs"),
-    where("studentId", "==", studentId)
+    where("studentId", "==", studentId),
+    ...(teacherId ? [where("teacherId", "==", teacherId)] : [])
   );
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as QuestionLog));

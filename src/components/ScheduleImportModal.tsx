@@ -5,9 +5,6 @@ import {
   AlertCircle,
   Calendar,
   CheckCircle2,
-  Clock,
-  Download,
-  FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Key,
@@ -22,7 +19,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import StudentPicker from "@/components/StudentPicker";
 import {
   DAY_NAMES,
-  downloadSampleScheduleExcel,
   executeScheduleImport,
   getEmptyWeeklyTemplate,
   getSampleBlockScheduleTemplate,
@@ -34,7 +30,6 @@ import { addDays, mondayOf } from "@/lib/utils";
 import type { UserProfile } from "@/lib/types";
 
 interface Props {
-  isOpen: boolean;
   onClose: () => void;
   students: UserProfile[];
   initialStudentId?: string;
@@ -43,7 +38,6 @@ interface Props {
 }
 
 export default function ScheduleImportModal({
-  isOpen,
   onClose,
   students,
   initialStudentId,
@@ -53,9 +47,8 @@ export default function ScheduleImportModal({
   const { profile } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [selectedStudentId, setSelectedStudentId] = useState(
-    initialStudentId || students[0]?.uid || ""
-  );
+  const [studentSelection, setSelectedStudentId] = useState("");
+  const selectedStudentId = studentSelection || initialStudentId || students[0]?.uid || "";
   const [importMode, setImportMode] = useState<"LESSONS" | "STUDY_PLAN" | "BOTH">(
     initialImportMode
   );
@@ -77,20 +70,20 @@ export default function ScheduleImportModal({
   // Aktarma durumu
   const [importing, setImporting] = useState(false);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
-  const [defaultPrice, setDefaultPrice] = useState<number>(0);
 
   useEffect(() => {
-    if (initialStudentId) {
-      setSelectedStudentId(initialStudentId);
-    } else if (students.length > 0 && !selectedStudentId) {
-      setSelectedStudentId(students[0].uid);
-    }
-  }, [initialStudentId, students, selectedStudentId]);
-
-  useEffect(() => {
-    const savedKey = localStorage.getItem("gemini_user_api_key") || "";
-    setGeminiApiKey(savedKey);
+    localStorage.removeItem("gemini_user_api_key");
   }, []);
+
+  useEffect(() => {
+    if (!importSuccess) return;
+    const closeTimer = window.setTimeout(onClose, 1500);
+    return () => window.clearTimeout(closeTimer);
+  }, [importSuccess, onClose]);
+
+  useEffect(() => {
+    if (imagePreview) return () => URL.revokeObjectURL(imagePreview);
+  }, [imagePreview]);
 
   // Hedef Pazartesi tarihi
   const targetMonday = useMemo(() => {
@@ -138,8 +131,6 @@ export default function ScheduleImportModal({
       return iso;
     }
   }
-
-  if (!isOpen) return null;
 
   const selectedStudent = students.find((s) => s.uid === selectedStudentId);
 
@@ -200,7 +191,6 @@ export default function ScheduleImportModal({
   function handleSaveApiKey(val: string) {
     const cleaned = val.replace(/['"\s]/g, "");
     setGeminiApiKey(cleaned);
-    localStorage.setItem("gemini_user_api_key", cleaned);
   }
 
   function handleDateChange(index: number, newDate: string) {
@@ -276,6 +266,7 @@ export default function ScheduleImportModal({
   }
 
   async function handleImport() {
+    if (importing || importSuccess) return;
     if (!selectedStudentId || !selectedStudent || !profile) {
       setError("Lütfen bir öğrenci seçin.");
       return;
@@ -295,11 +286,12 @@ export default function ScheduleImportModal({
         items: parsedItems,
         targetMondayDate: targetMonday,
         importMode,
-        defaultPrice,
       });
 
       let summary = "";
-      if (importMode === "LESSONS") {
+      if (result.addedLessons + result.addedPlans === 0) {
+        summary = "Bu programdaki kayıtlar daha önce aktarılmış.";
+      } else if (importMode === "LESSONS") {
         summary = `${result.addedLessons} adet canlı ders başarıyla takvime eklendi.`;
       } else if (importMode === "STUDY_PLAN") {
         summary = `${result.addedPlans} adet günlük çalışma görevi programa eklendi.`;
@@ -308,13 +300,10 @@ export default function ScheduleImportModal({
       }
 
       setImportSuccess(summary);
-      if (onSuccess) onSuccess();
-      setTimeout(() => {
-        onClose();
-      }, 1500);
+      onSuccess?.();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError("Dersler aktarılırken hata oluştu: " + msg);
+      setError(`Program aktarımı tamamlanamadı. Aynı programı yeniden deneyebilirsiniz. ${msg}`);
     } finally {
       setImporting(false);
     }
@@ -349,6 +338,7 @@ export default function ScheduleImportModal({
           </div>
           <button
             onClick={onClose}
+            disabled={importing}
             className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
           >
             <X size={20} />
@@ -623,7 +613,7 @@ export default function ScheduleImportModal({
                       className="rounded-xl bg-amber-600 px-3 py-2 font-semibold text-white hover:bg-amber-700 disabled:opacity-50 shrink-0 transition-colors shadow-xs text-xs flex items-center gap-1.5"
                     >
                       {analyzing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                      {file ? "Kaydet & Analiz Et" : "Kaydet"}
+                      {file ? "Analiz Et" : "Dosya Seç"}
                     </button>
                   </div>
                   <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">

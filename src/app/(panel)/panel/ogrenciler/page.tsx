@@ -11,7 +11,6 @@ import {
   Link2,
   MessageCircle,
   Phone,
-  RefreshCw,
   Send,
   StickyNote,
   Trash2,
@@ -26,7 +25,6 @@ import {
   subscribeStudents,
   updateStudentSettings,
 } from "@/lib/services/users";
-import { refreshParentView } from "@/lib/services/parent";
 import { addNote, deleteNote, subscribeNotes } from "@/lib/services/notes";
 import {
   GRADE_CONFIGS,
@@ -50,7 +48,6 @@ export default function StudentsPage() {
   const [students, setStudents] = useState<UserProfile[]>([]);
   const [selectedDetailStudent, setSelectedDetailStudent] = useState<UserProfile | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [noteText, setNoteText] = useState("");
   const [noteAudience, setNoteAudience] = useState<NoteAudience>("BOTH");
@@ -67,7 +64,6 @@ export default function StudentsPage() {
       targetGroup: suggested,
       enrolledSubjects: autoSubjects,
     });
-    refreshParentView(s.uid).catch(() => {});
   }
 
   async function handleGroupChange(s: UserProfile, newGroup: TargetGroup) {
@@ -76,7 +72,6 @@ export default function StudentsPage() {
       targetGroup: newGroup,
       enrolledSubjects: autoSubjects,
     });
-    refreshParentView(s.uid).catch(() => {});
   }
 
   async function handleToggleSubject(s: UserProfile, subj: string) {
@@ -86,7 +81,6 @@ export default function StudentsPage() {
     await updateStudentSettings(s.uid, {
       enrolledSubjects: next,
     });
-    refreshParentView(s.uid).catch(() => {});
   }
 
   async function handleSelectAllSubjects(s: UserProfile) {
@@ -94,7 +88,6 @@ export default function StudentsPage() {
     await updateStudentSettings(s.uid, {
       enrolledSubjects: all,
     });
-    refreshParentView(s.uid).catch(() => {});
   }
 
   useEffect(() => {
@@ -110,7 +103,8 @@ export default function StudentsPage() {
     if (!profile || profile.role !== "TEACHER" || students.length === 0) return;
     const unsubs = students.map((s) =>
       subscribeNotes(s.uid, (list) =>
-        setNotes((prev) => ({ ...prev, [s.uid]: list }))
+        setNotes((prev) => ({ ...prev, [s.uid]: list })),
+        profile.uid,
       )
     );
     return () => unsubs.forEach((u) => u());
@@ -126,14 +120,12 @@ export default function StudentsPage() {
       text: noteText.trim(),
       audience: noteAudience,
     });
-    refreshParentView(studentId).catch(() => {});
     setNoteText("");
     setNoteFor(null);
   }
 
   async function handleDeleteNote(note: NoteItem) {
     await deleteNote(note.id);
-    refreshParentView(note.studentId).catch(() => {});
   }
 
   async function copy(text: string, key: string) {
@@ -156,22 +148,6 @@ export default function StudentsPage() {
       alert("Öğrenci kaldırılırken bir hata oluştu.");
     } finally {
       setRemoving(false);
-    }
-  }
-
-  async function handleSync(studentId: string) {
-    setSyncing(studentId);
-    try {
-      await refreshParentView(studentId);
-      alert("Veli özeti güncellendi.");
-    } catch (err) {
-      const code =
-        err && typeof err === "object" && "code" in err
-          ? String((err as { code: string }).code)
-          : "";
-      alert(`Özet oluşturulamadı: ${code || err}`);
-    } finally {
-      setSyncing(null);
     }
   }
 
@@ -285,6 +261,7 @@ export default function StudentsPage() {
               {/* Hızlı Aksiyon Butonları */}
               <div className="mt-2.5 flex gap-2">
                 <button
+                  disabled={!s.parentToken}
                   onClick={() =>
                     copy(`${window.location.origin}/veli/${s.parentToken}`, s.uid)
                   }
@@ -292,17 +269,6 @@ export default function StudentsPage() {
                 >
                   {copied === s.uid ? <Check size={14} /> : <Link2 size={14} />}
                   Veli Bağlantısı
-                </button>
-                <button
-                  onClick={() => handleSync(s.uid)}
-                  disabled={syncing === s.uid}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  <RefreshCw
-                    size={14}
-                    className={syncing === s.uid ? "animate-spin" : ""}
-                  />
-                  Veli Özetini Yenile
                 </button>
                 <button
                   onClick={() => setRemoveTarget(s)}

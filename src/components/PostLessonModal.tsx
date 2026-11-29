@@ -1,27 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
-  BookOpen,
   CheckCircle2,
-  Clock,
-  DollarSign,
-  ExternalLink,
-  FileText,
-  Image as ImageIcon,
   Link as LinkIcon,
   Loader2,
   MessageCircle,
-  Paperclip,
-  Share2,
   X,
 } from "lucide-react";
-import { addMaterial } from "@/lib/services/materials";
-import { addTask } from "@/lib/services/tasks";
-import { updateLesson } from "@/lib/services/lessons";
-import { refreshParentView } from "@/lib/services/parent";
+import { newMaterialFields } from "@/lib/services/materials";
+import { newTaskFields } from "@/lib/services/tasks";
+import { collection, doc, runTransaction } from "firebase/firestore";
+import { db } from "@/lib/firebase";
 import { getSubjects, getTopics } from "@/lib/curriculum";
-import { formatTime, weekKey } from "@/lib/utils";
+import { dateKey, formatTime, weekKey } from "@/lib/utils";
 import { createNotification } from "@/lib/services/notifications";
 import type { Lesson, PaymentStatus, UserProfile } from "@/lib/types";
 
@@ -30,21 +22,19 @@ interface Props {
   student?: UserProfile;
   isOpen: boolean;
   onClose: () => void;
-  onSaved?: () => void;
 }
 
-export default function PostLessonModal({
-  lesson,
-  student,
-  isOpen,
-  onClose,
-  onSaved,
-}: Props) {
+export default function PostLessonModal({ lesson, student, isOpen, onClose }: Props) {
+  if (!isOpen || !lesson) return null;
+  return <PostLessonForm key={lesson.id} lesson={lesson} student={student} onClose={onClose} />;
+}
+
+function PostLessonForm({ lesson, student, onClose }: Omit<Props, "isOpen" | "lesson"> & { lesson: Lesson }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   // 1. Derste Yapılanlar
-  const [materialTitle, setMaterialTitle] = useState("");
+  const [materialTitle, setMaterialTitle] = useState(`${lesson.subject} - Ders Özeti`);
   const [lessonSummary, setLessonSummary] = useState("");
   const [driveLink, setDriveLink] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -52,46 +42,24 @@ export default function PostLessonModal({
 
   // 2. Ödevlendirme
   const [giveHomework, setGiveHomework] = useState(true);
-  const [hwSubject, setHwSubject] = useState("");
+  const [hwSubject, setHwSubject] = useState(lesson.subject.split(" ")[0] || "");
   const [hwTopic, setHwTopic] = useState("");
-  const [hwTitle, setHwTitle] = useState("");
+  const [hwTitle, setHwTitle] = useState(`${lesson.subject} Ödevi`);
   const [hwDesc, setHwDesc] = useState("");
   const [hwTarget, setHwTarget] = useState("30");
-  const [hwDueDate, setHwDueDate] = useState("");
+  const [hwDueDate, setHwDueDate] = useState(() => {
+    const due = new Date();
+    due.setDate(due.getDate() + 3);
+    return dateKey(due);
+  });
   const [hwDriveLink, setHwDriveLink] = useState("");
 
   // 3. Ücret & Tahsilat
-  const [price, setPrice] = useState("");
-  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>("UNPAID");
+  const [price, setPrice] = useState(lesson.price ? String(lesson.price) : "");
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(lesson.paymentStatus || "UNPAID");
 
   // 4. Veli Notu
-  const [parentNote, setParentNote] = useState("");
-
-  // Ders bilgileri yüklendiğinde varsayılanları doldur
-  useEffect(() => {
-    if (!lesson) return;
-    setMaterialTitle(`${lesson.subject} - Ders Özeti`);
-    setLessonSummary("");
-    setDriveLink("");
-    setFiles([]);
-    setPrice(lesson.price ? String(lesson.price) : "");
-    setPaymentStatus(lesson.paymentStatus || "UNPAID");
-    setParentNote(lesson.parentNote || "");
-
-    // Ödev varsayılanları
-    setGiveHomework(true);
-    setHwSubject(lesson.subject.split(" ")[0] || "");
-    setHwTopic("");
-    setHwTitle(`${lesson.subject} Ödevi`);
-    setHwDesc("");
-    setHwTarget("30");
-    // Varsayılan teslim tarihi: 3 gün sonra
-    const d = new Date();
-    d.setDate(d.getDate() + 3);
-    setHwDueDate(d.toISOString().slice(0, 10));
-    setHwDriveLink("");
-    setErr("");
-  }, [lesson]);
+  const [parentNote, setParentNote] = useState(lesson.parentNote || "");
 
   const availableSubjects = useMemo(() => {
     if (!student) return [];
@@ -106,52 +74,60 @@ export default function PostLessonModal({
     return getTopics(hwSubject, student.grade, student.targetGroup);
   }, [student, hwSubject]);
 
-  if (!isOpen || !lesson) return null;
-
   async function handleCompleteLesson() {
-    if (!lesson) return;
+    if (busy) return;
     setBusy(true);
     setErr("");
     try {
-      // 1. Dersi tamamlandı olarak güncelle, ücret & tahsilat durumunu kaydet
       const parsedPrice = parseInt(price, 10);
-      await updateLesson(lesson.id, {
-        status: "COMPLETED",
-        paymentStatus,
-        price: isNaN(parsedPrice) ? lesson.price : parsedPrice,
-        parentNote: parentNote.trim() || undefined,
-      });
+      const hasMaterial = Boolean(lessonSummary.trim() || driveLink.trim() || files.length);
+      const material = hasMaterial ? await newMaterialFields({
+        teacherId: lesson.teacherId,
+        studentId: lesson.studentId,
+        lessonId: lesson.id,
+        title: materialTitle.trim() || `${lesson.subject} - Ders Özeti`,
+        description: lessonSummary.trim(),
+        driveLink: driveLink.trim() || undefined,
+        files,
+      }) : null;
+      const targetQ = parseInt(hwTarget, 10) || 0;
+      const task = giveHomework && hwTitle.trim() ? newTaskFields({
+        teacherId: lesson.teacherId,
+        studentId: lesson.studentId,
+        week: weekKey(),
+        title: hwTitle.trim(),
+        subject: hwSubject || undefined,
+        topic: hwTopic || undefined,
+        description: hwDesc.trim() || undefined,
+        driveLink: hwDriveLink.trim() || undefined,
+        targetQuestions: targetQ,
+        dueDate: hwDueDate ? new Date(hwDueDate) : null,
+      }) : null;
 
-      // 2. Eğer derste yapılanlar veya materyal girildiyse kaydet
-      if (lessonSummary.trim() || driveLink.trim() || files.length > 0) {
-        await addMaterial({
-          teacherId: lesson.teacherId,
-          studentId: lesson.studentId,
-          lessonId: lesson.id,
-          title: materialTitle.trim() || `${lesson.subject} - Ders Özeti`,
-          description: lessonSummary.trim(),
-          driveLink: driveLink.trim() || undefined,
-          files,
+      const firestore = db();
+      const lessonRef = doc(firestore, "lessons", lesson.id);
+      const materialRef = doc(collection(firestore, "materials"));
+      const taskRef = doc(collection(firestore, "tasks"));
+      const saved = await runTransaction(firestore, async (transaction) => {
+        const current = await transaction.get(lessonRef);
+        if (current.get("status") === "COMPLETED") return false;
+        if (current.get("status") === "CANCELLED") throw new Error("İptal edilen ders tamamlanamaz.");
+        transaction.update(lessonRef, {
+          status: "COMPLETED",
+          paymentStatus,
+          price: isNaN(parsedPrice) ? lesson.price : parsedPrice,
+          parentNote: parentNote.trim(),
         });
+        if (material) transaction.set(materialRef, material);
+        if (task) transaction.set(taskRef, task);
+        return true;
+      });
+      if (!saved) {
+        onClose();
+        return;
       }
 
-      // 3. Eğer ödev seçildiyse ödevi kaydet
-      if (giveHomework && hwTitle.trim()) {
-        const targetQ = parseInt(hwTarget, 10) || 0;
-        const due = hwDueDate ? new Date(hwDueDate) : null;
-        await addTask({
-          teacherId: lesson.teacherId,
-          studentId: lesson.studentId,
-          week: weekKey(),
-          title: hwTitle.trim(),
-          subject: hwSubject || undefined,
-          topic: hwTopic || undefined,
-          description: hwDesc.trim() || undefined,
-          driveLink: hwDriveLink.trim() || undefined,
-          targetQuestions: targetQ,
-          dueDate: due,
-        });
-
+      if (task) {
         createNotification({
           recipientId: lesson.studentId,
           senderId: lesson.teacherId,
@@ -159,7 +135,7 @@ export default function PostLessonModal({
           body: `${lesson.subject}: ${hwTitle.trim()} (${targetQ} Soru Hedefi)`,
           link: "/panel",
         }).catch(() => {});
-      } else if (lessonSummary.trim() || driveLink.trim() || files.length > 0) {
+      } else if (material) {
         createNotification({
           recipientId: lesson.studentId,
           senderId: lesson.teacherId,
@@ -169,10 +145,7 @@ export default function PostLessonModal({
         }).catch(() => {});
       }
 
-      // 4. Veli portalı özetini anında güncelle
-      await refreshParentView(lesson.studentId).catch(() => {});
 
-      onSaved?.();
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Ders tamamlanırken hata oluştu.");

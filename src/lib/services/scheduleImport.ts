@@ -1,8 +1,9 @@
 import * as XLSX from "xlsx";
-import { addLesson } from "@/lib/services/lessons";
-import { addPlan } from "@/lib/services/plans";
+import { collection, doc, runTransaction, serverTimestamp } from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
+import { newLessonFields } from "@/lib/services/lessons";
+import { newPlanFields } from "@/lib/services/plans";
 import { createNotification } from "@/lib/services/notifications";
-import { refreshParentView } from "@/lib/services/parent";
 import { addDays, dateKey } from "@/lib/utils";
 
 export interface ParsedScheduleItem {
@@ -314,7 +315,7 @@ export async function parseExcelSchedule(file: File): Promise<ParsedScheduleItem
   }
 
   const items: ParsedScheduleItem[] = [];
-  let blockTimeIndex = 0;
+
   const BLOCK_DEFAULT_TIMES = ["16:00", "17:30", "19:00", "20:30"];
 
   for (let r = 0; r < rows.length; r++) {
@@ -408,7 +409,7 @@ export async function parseExcelSchedule(file: File): Promise<ParsedScheduleItem
           });
 
           dailyBlockCount++;
-          blockTimeIndex++;
+
         }
       }
     }
@@ -452,17 +453,20 @@ export async function parseAISchedule(params: {
     formData.append("apiKey", params.apiKey);
   }
 
+  const token = await auth().currentUser?.getIdToken();
+  if (!token) throw new Error("Programı analiz etmek için giriş yapın.");
   const res = await fetch("/api/ai/parse-schedule", {
     method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
     body: formData,
   });
 
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
   if (!res.ok) {
     throw new Error(data?.error || "Program görseli okunamadı.");
   }
 
-  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const rawItems = Array.isArray(data?.items) ? data.items : [];
   if (rawItems.length === 0) {
     throw new Error(
       "Görselden veya PDF'ten herhangi bir ders bulunamadı. Lütfen daha net bir görsel deneyin."
@@ -824,67 +828,97 @@ export async function executeScheduleImport(params: {
   importMode: "LESSONS" | "STUDY_PLAN" | "BOTH";
   defaultPrice?: number;
 }): Promise<{ addedLessons: number; addedPlans: number }> {
+  const firestore = db();
+  const importLessons = params.importMode !== "STUDY_PLAN";
+  const importPlans = params.importMode !== "LESSONS";
+  const occurrences = new Map<string, number>();
+  const rows = params.items.map((item) => {
+    const itemDate = item.date
+      ? new Date(`${item.date}T00:00:00`)
+      : addDays(params.targetMondayDate, item.dayOffset);
+    if (Number.isNaN(itemDate.getTime()) || (item.date && dateKey(itemDate) !== item.date)) {
+      throw new Error("Programda geçersiz bir tarih var.");
+    }
+    const time = item.time.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    if (!time || !item.subject.trim() || !Number.isInteger(item.durationMinutes) || item.durationMinutes < 1) {
+      throw new Error("Programda geçersiz saat, ders adı veya süre var.");
+    }
+    const day = dateKey(itemDate);
+    itemDate.setHours(Number(time[1]), Number(time[2]), 0, 0);
+    const subject = item.subject.trim();
+    const topic = item.topic?.trim() ?? "";
+    const target = item.targetQuestions ?? 0;
+    if (!Number.isInteger(target) || target < 0) throw new Error("Soru hedefi geçersiz.");
+    const key = JSON.stringify([params.studentId, day, item.time, subject, topic, item.durationMinutes, target]);
+    const occurrence = (occurrences.get(key) ?? 0) + 1;
+    occurrences.set(key, occurrence);
+    return { item, itemDate, day, subject, topic, target, key: JSON.stringify([key, occurrence]) };
+  });
+
   let addedLessons = 0;
   let addedPlans = 0;
+  for (let offset = 0; offset < rows.length; offset += 100) {
+    const chunk = await Promise.all(rows.slice(offset, offset + 100).map(async (row) => {
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(row.key));
+      const id = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      return {
+        ...row,
+        marker: doc(firestore, "users", params.teacherId, "scheduleImports", id),
+        lesson: doc(collection(firestore, "lessons")),
+        plan: doc(collection(firestore, "plans")),
+      };
+    }));
 
-  for (const item of params.items) {
-    let itemDate: Date;
+    const counts = await runTransaction(firestore, async (transaction) => {
+      const markers = await Promise.all(chunk.map((row) => transaction.get(row.marker)));
+      let lessonCount = 0;
+      let planCount = 0;
 
-    // Eğer dersin kesin tarihi varsa (YYYY-MM-DD), doğrudan o tarihi kullan (10-15 günlük programlar için)
-    if (item.date && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
-      const [y, m, d] = item.date.split("-").map(Number);
-      itemDate = new Date(y, m - 1, d);
-    } else {
-      // Tarih belirtilmemişse seçilen haftanın Pazartesi gününe dayOffset ekle
-      itemDate = addDays(params.targetMondayDate, item.dayOffset);
-    }
-
-    // Saat ayrıştırma (örn: "17:30")
-    const [hStr, mStr] = item.time.split(":");
-    const hours = parseInt(hStr || "16", 10);
-    const minutes = parseInt(mStr || "0", 10);
-
-    const lessonStart = new Date(itemDate);
-    lessonStart.setHours(hours, minutes, 0, 0);
-
-    // 1. Canlı Ders Takvimine Dağıt
-    if (params.importMode === "LESSONS" || params.importMode === "BOTH") {
-      await addLesson({
-        teacherId: params.teacherId,
-        studentId: params.studentId,
-        studentName: params.studentName,
-        startTime: lessonStart,
-        durationMinutes: item.durationMinutes,
-        subject: item.subject,
-        price: params.defaultPrice ?? 0,
-        paymentStatus: "UNPAID",
+      chunk.forEach((row, index) => {
+        const marker = markers[index];
+        const addLesson = importLessons && !marker.get("lesson");
+        const addPlan = importPlans && !marker.get("plan");
+        if (addLesson) {
+          transaction.set(row.lesson, newLessonFields({
+            teacherId: params.teacherId,
+            studentId: params.studentId,
+            studentName: params.studentName,
+            startTime: row.itemDate,
+            durationMinutes: row.item.durationMinutes,
+            subject: row.subject,
+            price: params.defaultPrice ?? 0,
+            paymentStatus: "UNPAID",
+          }));
+          lessonCount++;
+        }
+        if (addPlan) {
+          transaction.set(row.plan, newPlanFields({
+            teacherId: params.teacherId,
+            studentId: params.studentId,
+            type: "DAILY",
+            periodKey: row.day,
+            title: row.topic ? `${row.subject}: ${row.topic}` : `${row.subject} Çalışması`,
+            subject: row.subject,
+            topic: row.topic,
+            targetQuestions: row.target,
+          }));
+          planCount++;
+        }
+        if (addLesson || addPlan) {
+          transaction.set(row.marker, {
+            lesson: Boolean(addLesson || marker.get("lesson")),
+            plan: Boolean(addPlan || marker.get("plan")),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
-      addedLessons++;
-    }
-
-    // 2. Çalışma ve Ödev Programına Dağıt
-    if (params.importMode === "STUDY_PLAN" || params.importMode === "BOTH") {
-      const dayKey = dateKey(itemDate);
-      const title = item.topic
-        ? `${item.subject}: ${item.topic}`
-        : `${item.subject} Çalışması`;
-
-      await addPlan({
-        teacherId: params.teacherId,
-        studentId: params.studentId,
-        type: "DAILY",
-        periodKey: dayKey,
-        title,
-        subject: item.subject,
-        topic: item.topic || "",
-        targetQuestions: item.targetQuestions || 0,
-      });
-      addedPlans++;
-    }
+      return { lessonCount, planCount };
+    });
+    addedLessons += counts.lessonCount;
+    addedPlans += counts.planCount;
   }
 
-  // Veli görünümünü senkronize et
-  refreshParentView(params.studentId).catch(() => {});
+  if (addedLessons + addedPlans === 0) return { addedLessons, addedPlans };
 
   // Öğrenciye bildirim gönder
   const hasExactDates = params.items.some((it) => !!it.date);
@@ -896,7 +930,7 @@ export async function executeScheduleImport(params: {
       : "çalışma programınız";
 
   const notifBody = hasExactDates
-    ? `Öğretmeniniz takviminize ${params.items.length} adet ders ve çalışma görevi ekledi.`
+    ? `Öğretmeniniz takviminize ${addedLessons + addedPlans} adet ders ve çalışma görevi ekledi.`
     : `Öğretmeniniz bu haftaki ${modeText} için takviminizi güncelledi.`;
 
   createNotification({

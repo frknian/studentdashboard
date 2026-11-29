@@ -13,9 +13,14 @@ import type { NoteAudience, NoteItem } from "@/lib/types";
 
 export function subscribeNotes(
   studentId: string,
-  cb: (notes: NoteItem[]) => void
+  cb: (notes: NoteItem[]) => void,
+  teacherId?: string
 ): () => void {
-  const q = query(collection(db(), "notes"), where("studentId", "==", studentId));
+  const q = query(
+    collection(db(), "notes"),
+    where("studentId", "==", studentId),
+    ...(teacherId ? [where("teacherId", "==", teacherId)] : [where("audience", "in", ["STUDENT", "BOTH"])])
+  );
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as NoteItem);
     list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));

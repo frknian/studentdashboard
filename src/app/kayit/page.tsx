@@ -4,11 +4,18 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AuthShell from "@/components/AuthShell";
-import { GraduationCap } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import KvkkModal from "@/components/KvkkModal";
 import { TARGET_GROUP_LABELS, type Role, type TargetGroup } from "@/lib/types";
-import { GRADE_CONFIGS, getSubjects, suggestGroup } from "@/lib/curriculum";
+import { GRADE_CONFIGS, suggestGroup } from "@/lib/curriculum";
+
+function registrationError(error: unknown, fallback: string) {
+  if (error instanceof Error) {
+    if (error.message === "INVALID_TEACHER_CODE") return "Geçerli bir öğretmen kodu girin.";
+    if (error.message === "TEACHER_CODE_UNAVAILABLE") return "Öğretmen kodu şu anda doğrulanamadı. Lütfen tekrar deneyin.";
+  }
+  return fallback;
+}
 
 export default function RegisterPage() {
   const { register, registerWithGoogle } = useAuth();
@@ -32,7 +39,6 @@ export default function RegisterPage() {
     displayName,
     targetGroup: effectiveGroup,
     grade,
-    enrolledSubjects: getSubjects(grade, effectiveGroup),
     teacherCode,
     kvkkAccepted,
   };
@@ -55,8 +61,8 @@ export default function RegisterPage() {
     try {
       await register(email, password, extras);
       router.replace("/panel");
-    } catch {
-      setError("Kayıt başarısız. Bilgilerinizi kontrol edin (şifre en az 6 karakter).");
+    } catch (error) {
+      setError(registrationError(error, "Kayıt başarısız. Bilgilerinizi kontrol edin (şifre en az 6 karakter)."));
     } finally {
       setBusy(false);
     }
@@ -76,7 +82,7 @@ export default function RegisterPage() {
           ? String((err as { code: string }).code)
           : "";
       const detail = err instanceof Error ? err.message : "";
-      setError(`Google ile kayıt başarısız oldu. ${code} ${detail}`.trim());
+      setError(registrationError(err, `Google ile kayıt başarısız oldu. ${code} ${detail}`.trim()));
     } finally {
       setBusy(false);
     }

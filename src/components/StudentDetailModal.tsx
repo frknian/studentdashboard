@@ -3,21 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Calendar,
-  CheckCircle2,
   Clock,
   Coins,
-  FileText,
-  GraduationCap,
   MessageCircle,
-  Phone,
   School,
-  Trash2,
-  User,
   UserMinus,
   X,
   AlertCircle,
   Check,
-  BookOpen,
 } from "lucide-react";
 import UserAvatar from "@/components/UserAvatar";
 import { Badge, Card } from "@/components/ui";
@@ -27,17 +20,13 @@ import {
 } from "@/lib/services/lessons";
 import { subscribeAllTasksForStudent } from "@/lib/services/tasks";
 import { removeStudentFromTeacher } from "@/lib/services/users";
-import { refreshParentView } from "@/lib/services/parent";
 import {
-  LESSON_STATUS_LABELS,
-  PAYMENT_STATUS_LABELS,
-  TARGET_GROUP_LABELS,
   type Lesson,
   type PaymentStatus,
   type StudyTask,
   type UserProfile,
 } from "@/lib/types";
-import { getGradeLabel, getSubjects } from "@/lib/curriculum";
+import { getGradeLabel } from "@/lib/curriculum";
 
 interface StudentDetailModalProps {
   student: UserProfile;
@@ -61,7 +50,7 @@ export default function StudentDetailModal({
 
   useEffect(() => {
     const unsubLessons = subscribeLessonsForTeacherAndStudent(teacherId, student.uid, setLessons);
-    const unsubTasks = subscribeAllTasksForStudent(student.uid, setTasks);
+    const unsubTasks = subscribeAllTasksForStudent(student.uid, setTasks, teacherId);
     return () => {
       unsubLessons();
       unsubTasks();
@@ -79,12 +68,13 @@ export default function StudentDetailModal({
     return null;
   }, [student.createdAt, lessons]);
 
+  const [openedAt] = useState(Date.now);
   const weeksWorkingTogether = useMemo(() => {
     if (!startDate) return null;
-    const diffTime = Math.abs(Date.now() - startDate.getTime());
+    const diffTime = Math.abs(openedAt - startDate.getTime());
     const diffWeeks = Math.max(1, Math.round(diffTime / (1000 * 60 * 60 * 24 * 7)));
     return diffWeeks;
-  }, [startDate]);
+  }, [startDate, openedAt]);
 
   // Finans hesaplamaları
   const finance = useMemo(() => {
@@ -159,7 +149,6 @@ export default function StudentDetailModal({
     setTogglingPayment(lesson.id);
     try {
       await updateLesson(lesson.id, { paymentStatus: nextStatus });
-      refreshParentView(student.uid).catch(() => {});
     } finally {
       setTogglingPayment(null);
     }

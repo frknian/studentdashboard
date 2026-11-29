@@ -7,7 +7,6 @@ import {
   CheckCheck,
   CheckCircle2,
   Edit3,
-  Image as ImageIcon,
   Loader2,
   RotateCcw,
   Sparkles,
